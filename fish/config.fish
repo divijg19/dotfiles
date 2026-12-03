@@ -6,9 +6,6 @@ if status is-interactive
     function __lazy_init --on-event fish_prompt
         functions -e __lazy_init
 
-        if not functions --query __zoxide_cd_internal
-            functions --copy cd __zoxide_cd_internal
-        end
         zoxide init fish | source
         fzf --fish | FZF_CTRL_R_COMMAND= source
     end
