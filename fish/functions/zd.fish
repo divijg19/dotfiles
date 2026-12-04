@@ -1,5 +1,6 @@
 function zd
-    if not z divijg19
-        cd ~/Desktop/divijg19
+    if type -q z; and z divijg19
+        return 0
     end
+    cd ~/Desktop/divijg19
 end

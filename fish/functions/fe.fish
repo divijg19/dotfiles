@@ -1,6 +1,8 @@
 function fe
-    set -l file (command fd | fzf)
+    set -l file (__dotfiles_pick_path fe)
+    or return $status
+
     if test -n "$file"
-        nvim "$file"
+        v -- "$file"
     end
 end
