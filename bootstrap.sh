@@ -37,7 +37,7 @@ collect_sources() {
   local root="$1" tracked rel
   [[ $(git -C "$root" rev-parse --show-toplevel 2>/dev/null) == "$root" ]] ||
     die "Not a Git checkout root: $root"
-  [[ -f "$root/bootstrap.sh" && -f "$root/install.sh" && -f "$root/.gitmodules" ]] ||
+  [[ -f "$root/bootstrap.sh" && -f "$root/install.sh" ]] ||
     die "Missing dotfiles checkout markers in $root."
   [[ -f "$root/fish/config.fish" && -f "$root/nvim/init.lua" ]] ||
     die "Missing Fish or Neovim entry point in $root."

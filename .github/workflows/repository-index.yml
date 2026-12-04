@@ -1,0 +1,59 @@
+name: Publish public repository index
+
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/repository-index.yml]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repository-index
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Generate and publish the public repository list
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          workdir="$(mktemp -d)"
+          trap 'rm -rf -- "$workdir"' EXIT
+          cd "$workdir"
+          git init --initial-branch=repository-index
+          git remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git --hostname github.com
+
+          if git ls-remote --exit-code origin refs/heads/repository-index; then
+            git fetch origin refs/heads/repository-index
+            git switch -C repository-index FETCH_HEAD
+          elif [[ $? != 2 ]]; then
+            exit 1
+          fi
+
+          gh api --paginate --slurp \
+            "/users/$GITHUB_REPOSITORY_OWNER/repos?type=owner&sort=full_name&per_page=100" |
+            jq --arg owner "$GITHUB_REPOSITORY_OWNER" '
+              [ .[][] | select(.private == false and
+                  (.owner.login | ascii_downcase) == ($owner | ascii_downcase))
+                | {name, archived, fork} ]
+              | unique_by(.name | ascii_downcase)
+            ' > repositories.json
+          jq -e 'length > 0' repositories.json >/dev/null
+
+          git add repositories.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name=github-actions[bot] \
+              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              -c commit.gpgsign=false commit -m 'Refresh public repository index'
+          git push origin HEAD:refs/heads/repository-index

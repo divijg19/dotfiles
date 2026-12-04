@@ -13,15 +13,21 @@ The piped command clones once into `$DOTFILES_DIR` (default `${XDG_DATA_HOME:-$H
 Install packages separately with `dnf` on Fedora or `pacman` on Arch/CachyOS. Use NixOS or Home Manager configuration on NixOS. VSCode, Ghostty, Foot, Hyprland, Waybar, and Wofi are excluded; personal Git and GitHub CLI configuration is manual. Fish adds `~/.local/bin` when present; add it to `PATH` separately for other shells or agents.
 
 ## Interactive Binary Installer
-Installs the Go binaries (`Helm`, `Keen`, `Peony`, `Pulse`, `Sage`) with pre-compiled release downloads and Go/Custom-URL fallbacks.
+Lists public repositories for `divijg19` and installs selected tools from releases, source, or a custom URL.
+Source builds can reuse a checkout at `bin/<project>`; otherwise the installer shallow-clones the project when needed.
 
 ***Linux/macOS***
+Requires Bash 4+, `curl`, `jq`, and `fzf`. The installer opens directly in a fuzzy picker; use Tab to select multiple repositories. Source builds detect Go or Cargo.
+
+The picker reads a [generated index](https://raw.githubusercontent.com/divijg19/dotfiles/repository-index/repositories.json) from raw GitHub. The [index workflow](.github/workflows/repository-index.yml) must publish it once before use and refreshes it every six hours. Bash runs do not use the GitHub API for discovery.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/divijg19/dotfiles/main/install.sh | bash
 ```
 > <sup>View [install.sh](install.sh) to inspect</sup>
 
 ***Windows***
+Uses an interactive PowerShell checklist for the live repository list.
 ```powershell
 irm https://raw.githubusercontent.com/divijg19/dotfiles/main/install.ps1 | iex
 ```
