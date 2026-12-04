@@ -2,10 +2,14 @@
 
 set -e
 
+if ((BASH_VERSINFO[0] < 4)); then
+  echo "The binary installer requires Bash 4 or newer." >&2
+  exit 1
+fi
+
 DEFAULT_INSTALL_DIR="${HOME}/.local/bin"
 GITHUB_OWNER="divijg19"
-GITHUB_REPO="dotfiles"
-DOTFILES_RAW_URL="https://raw.githubusercontent.com/$GITHUB_OWNER/$GITHUB_REPO/main"
+REPOSITORY_INDEX_URL="https://raw.githubusercontent.com/$GITHUB_OWNER/dotfiles/repository-index/repositories.json"
 
 if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
   DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
@@ -14,40 +18,32 @@ else
 fi
 BIN_DIR="${DOTFILES:+$DOTFILES/bin}"
 
-# Obtain raw .gitmodules content (local-first, remote-fallback)
-fetch_gitmodules() {
-  if [ -n "$DOTFILES" ] && [ -f "$DOTFILES/.gitmodules" ]; then
-    cat "$DOTFILES/.gitmodules"
-  else
-    curl -fsSL "$DOTFILES_RAW_URL/.gitmodules"
-  fi
+browse_public_repositories() {
+  local response
+  response="$(curl -fsSL --max-time 30 "$REPOSITORY_INDEX_URL")" || return 1
+  jq -r '
+    if type != "array" then error("expected a repository list") else .[] end
+    | if (.name | test("^[a-zA-Z0-9_.-]+\\z")) and .name != "." and .name != ".."
+         and (.archived | type) == "boolean" and (.fork | type) == "boolean"
+      then [.name, (if .archived then " [archived]" else "" end),
+                   (if .fork then " [fork]" else "" end)] | join("")
+      else error("invalid repository index entry") end
+  ' <<< "$response"
 }
 
-# Parse .gitmodules to output "name url" lines
-parse_gitmodules() {
-  local content
-  content="$(fetch_gitmodules)" || return 1
-
-  awk '
-    /^\[submodule/ {
-      name = ""
-    }
-    /^\[submodule "bin\// {
-      match($0, /"bin\/([^"]+)"/, m)
-      name = m[1]
-    }
-    /url[ \t]*=/ {
-      url = $0
-      sub(/^.*url[ \t]*=[ \t]*/, "", url)
-      sub(/[ \t\r]*$/, "", url)
-      sub(/^git@github-[^:]+:/, "https://github.com/", url)
-      sub(/^git@github\.com:/, "https://github.com/", url)
-      if (name != "") {
-        print name " " url
-        name = ""
-      }
-    }
-  ' <<< "$content"
+# Copy into the destination filesystem first; only rename a complete executable.
+publish_binary() {
+  local source="$1" dest="$2"
+  [[ -f $source && ! -L $source && -s $source && ! -d $dest ]] || return 1
+  pending="$(mktemp "${dest%/*}/.dotfiles-install.XXXXXXXX")" || return 1
+  if cp -- "$source" "$pending" && chmod +x "$pending" && mv -f -- "$pending" "$dest"; then
+    pending=""
+    installed_path=$dest
+    return 0
+  fi
+  rm -f -- "$pending"
+  pending=""
+  return 1
 }
 
 # Resolve and install pre-compiled release binary using GitHub release redirects and candidate probing
@@ -59,30 +55,30 @@ resolve_and_install_release() {
 
   # 1. Resolve latest tag via GitHub redirect (HEAD request)
   local headers_file
-  headers_file="$(mktemp)"
+  headers_file="$work/headers"
   local http_code
-  if ! http_code=$(curl -sI -D "$headers_file" -o /dev/null -w "%{http_code}" "https://github.com/$GITHUB_OWNER/$proj/releases/latest" 2>/dev/null); then
+  if ! http_code=$(curl -sSI --max-time 30 -D "$headers_file" -o /dev/null -w "%{http_code}" "https://github.com/${project_repos[$proj]}/releases/latest" 2>/dev/null); then
     rm -f "$headers_file"
     release_fail_reason="Release lookup failed for $proj due to a network or transport error."
     return 1
   fi
 
   local location_line
-  location_line=$(awk -F': ' 'BEGIN { IGNORECASE=1 } /^Location:/ {print $2}' "$headers_file" | tr -d '\r')
+  location_line=$(awk 'tolower($1) == "location:" {print $2}' "$headers_file" | tr -d '\r')
   rm -f "$headers_file"
 
   case "$http_code" in
-    403)
-      release_fail_reason="GitHub rate limit exceeded while checking $proj."
+    403|429)
+      release_fail_reason="GitHub denied the release lookup for $proj (HTTP $http_code)."
       return 1
       ;;
     404)
       release_fail_reason="No published GitHub release for $proj."
       return 1
       ;;
-    301|302|307|308|200) ;;
+    301|302|303|307|308) ;;
     *)
-      release_fail_reason="Could not resolve latest GitHub release for $proj."
+      release_fail_reason="Unexpected response looking up the latest release for $proj (HTTP $http_code)."
       return 1
       ;;
   esac
@@ -112,66 +108,188 @@ resolve_and_install_release() {
   for os_v in "${os_variants[@]}"; do
     for arch_v in "${arch_variants[@]}"; do
       candidates+=("${proj_lower}-${tag}-${os_v}-${arch_v}")
+      candidates+=("${proj_lower}_${tag}_${os_v}_${arch_v}")
       candidates+=("${proj_lower}_${tag}_${os_v}_${arch_v}.tar.gz")
       candidates+=("${proj_lower}-${tag}-${os_v}-${arch_v}.tar.gz")
     done
   done
 
-  local matched_url=""
+  local matched_url="" probe_issue=""
   for candidate in "${candidates[@]}"; do
-    local candidate_url="https://github.com/$GITHUB_OWNER/$proj/releases/latest/download/$candidate"
+    local candidate_url="https://github.com/${project_repos[$proj]}/releases/download/$tag/$candidate"
     local check_code
-    if check_code=$(curl -sSIL -o /dev/null -w "%{http_code}" "$candidate_url" 2>/dev/null); then
-      if [ "$check_code" = "200" ]; then
-        matched_url="$candidate_url"
-        break
-      fi
+    if check_code=$(curl -sSIL --max-time 20 -o /dev/null -w "%{http_code}" "$candidate_url" 2>/dev/null); then
+      case "$check_code" in
+        200) matched_url="$candidate_url"; break ;;
+        404|410) ;;
+        *) probe_issue="HTTP $check_code" ;;
+      esac
+    else
+      probe_issue="network or transport error"
     fi
   done
 
   if [ -z "$matched_url" ]; then
-    release_fail_reason="No compatible pre-compiled artifact found for $proj ($OS/$ARCH)."
+    if [[ -n $probe_issue ]]; then
+      release_fail_reason="Could not verify release assets for $proj ($probe_issue)."
+    else
+      release_fail_reason="No compatible pre-compiled artifact found for $proj ($OS/$ARCH)."
+    fi
     return 1
   fi
 
-  echo "    Downloading release asset for $proj..."
-  local fname
-  fname=$(basename "$matched_url")
-
-  if [[ "$fname" == *.tar.gz ]]; then
-    local temp_archive
-    temp_archive=$(mktemp /tmp/installer-XXXXXX.tar.gz)
-    if curl -fsSL "$matched_url" -o "$temp_archive"; then
-      local temp_extract_dir
-      temp_extract_dir=$(mktemp -d /tmp/extract-XXXXXX)
-      if tar -xzf "$temp_archive" -C "$temp_extract_dir"; then
-        local found_bin
-        found_bin=$(find "$temp_extract_dir" -type f -name "$proj_lower" -print -quit)
-        if [ -n "$found_bin" ]; then
-          mv "$found_bin" "$install_path"
-          chmod +x "$install_path"
-          echo "    Successfully installed pre-compiled $proj to $install_path"
-          rm -rf "$temp_extract_dir"
-          rm -f "$temp_archive"
-          return 0
-        fi
-        release_fail_reason="Release archive for $proj did not contain an executable named '$proj_lower'."
-      fi
-      rm -rf "$temp_extract_dir"
-    else
-      release_fail_reason="Failed to download pre-compiled artifact for $proj."
+  echo "    Downloading $proj $tag (${matched_url##*/})..."
+  local payload="$work/release"
+  if ! curl -fsSL --connect-timeout 15 --max-time 300 -o "$payload" -- "$matched_url" || [[ ! -s $payload ]]; then
+    release_fail_reason="Failed to download a non-empty release asset for $proj."
+    return 1
+  fi
+  if [[ $matched_url == *.tar.gz ]]; then
+    if ! mkdir "$work/extracted" || ! tar -xzf "$payload" -C "$work/extracted"; then
+      release_fail_reason="Failed to extract release archive for $proj."
+      return 1
     fi
-    rm -f "$temp_archive"
-  else
-    if curl -fsSL "$matched_url" -o "$install_path"; then
-      chmod +x "$install_path"
-      echo "    Successfully installed pre-compiled $proj to $install_path"
-      return 0
+    payload="$(find "$work/extracted" -type f -name "$proj_lower" -print -quit)"
+    if [[ -z $payload ]]; then
+      release_fail_reason="Release archive for $proj did not contain '$proj_lower'."
+      return 1
     fi
-    release_fail_reason="Failed to download pre-compiled artifact for $proj."
+  fi
+  if publish_binary "$payload" "$install_path"; then
+    return 0
   fi
 
+  release_fail_reason="Could not install the release asset at $install_path."
   return 1
+}
+
+choose_destination() {
+  local override
+  read -r -p "    Override install directory [Default: $INSTALL_DIR]: " override <&3 || return 1
+  override="${override:-$INSTALL_DIR}"
+  mkdir -p -- "$override" && proj_install_dir="$(cd -- "$override" && pwd -P)"
+}
+
+build_from_source() {
+  local src="$work/source" target reply package cmd_dir
+  local -a toolchains=() go_targets=()
+  if [[ -n $BIN_DIR && ( -f "$BIN_DIR/$proj/go.mod" || -f "$BIN_DIR/$proj/Cargo.toml" ) ]]; then
+    src="$BIN_DIR/$proj"
+    echo "    Using local source at $src."
+  else
+    if ! command -v git >/dev/null; then
+      fallback_reason="Git is needed to fetch source."
+      return 1
+    fi
+    printf '    Fetching source from %s...\n' "${project_repos[$proj]}"
+    if ! git clone --depth 1 -- "https://github.com/${project_repos[$proj]}.git" "$src"; then
+      fallback_reason="Could not clone source."
+      return 1
+    fi
+  fi
+
+  [[ ! -f "$src/go.mod" ]] || toolchains+=(go)
+  [[ ! -f "$src/Cargo.toml" ]] || toolchains+=(cargo)
+  if ((${#toolchains[@]} == 0)); then
+    fallback_reason="No supported build manifest found (go.mod or Cargo.toml)."
+    return 1
+  fi
+  for target in "${toolchains[@]}"; do
+    if command -v "$target" >/dev/null; then
+      printf '    Detected %s (available).\n' "$target"
+    else
+      printf '    Detected %s (missing).\n' "$target"
+    fi
+  done
+  target=${toolchains[0]}
+  if ((${#toolchains[@]} > 1)); then
+    read -r -p '    Choose toolchain (go/cargo): ' target <&3 || return 1
+  fi
+  if ! command -v "$target" >/dev/null; then
+    fallback_reason="Toolchain '$target' is unavailable."
+    return 1
+  fi
+
+  case "$target" in
+    go)
+      package=.
+      for cmd_dir in "$src"/cmd/*/; do
+        [[ -d $cmd_dir ]] && go_targets+=("./${cmd_dir#"$src/"}")
+      done
+      case ${#go_targets[@]} in
+        1) package=${go_targets[0]%/} ;;
+        0) ;;
+        *) printf '    Command directories:\n'; printf '      %s\n' "${go_targets[@]}" ;;
+      esac
+      read -r -p "    Go build target [Default: $package]: " reply <&3 || return 1
+      package=${reply:-$package}
+      if [[ $package == -* || $(cd "$src" && go list -f '{{.Name}}' "$package") != main ]]; then
+        fallback_reason="Go target '$package' must resolve to one main package."
+        return 1
+      fi
+      if ! (cd "$src" && go build -o "$work/built" "$package"); then
+        fallback_reason="go build failed for '$package'."
+        return 1
+      fi
+      publish_binary "$work/built" "$proj_install_dir/$proj"
+      ;;
+    cargo)
+      read -r -p "    Cargo binary target [Default: $proj]: " reply <&3 || return 1
+      package=${reply:-$proj}
+      if [[ ! $package =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+        fallback_reason="Invalid Cargo binary target."
+        return 1
+      fi
+      if ! (cd "$src" && cargo build --release --target-dir "$work/cargo" --bin "$package"); then
+        fallback_reason="Cargo build failed for '$package'. Specify the binary target defined by the project."
+        return 1
+      fi
+      publish_binary "$work/cargo/release/$package" "$proj_install_dir/$proj"
+      ;;
+    *) fallback_reason="Invalid toolchain choice."; return 1 ;;
+  esac
+}
+
+install_go_module() {
+  local module file
+  local -a built=()
+  if ! command -v go >/dev/null; then
+    fallback_reason="Go is unavailable."
+    return 1
+  fi
+  printf '    Module example: github.com/%s@latest\n' "${project_repos[$proj]}"
+  read -r -p '    Go command package with version: ' module <&3 || return 1
+  if [[ ! $module =~ ^[a-zA-Z0-9][a-zA-Z0-9._/-]*@[a-zA-Z0-9][a-zA-Z0-9._/+~-]*$ || $module == *...* ]]; then
+    fallback_reason="Enter one versioned Go command package."
+    return 1
+  fi
+  if ! mkdir "$work/gobin" || ! GOBIN="$work/gobin" go install "$module"; then
+    fallback_reason="go install failed for '$module'."
+    return 1
+  fi
+  for file in "$work"/gobin/*; do
+    [[ -f $file && -x $file ]] && built+=("$file")
+  done
+  if ((${#built[@]} != 1)); then
+    fallback_reason="go install did not produce exactly one executable."
+    return 1
+  fi
+  publish_binary "${built[0]}" "$proj_install_dir/$proj"
+}
+
+install_custom_url() {
+  local url
+  read -r -p "    Enter direct binary download URL for $proj: " url <&3 || return 1
+  if [[ $url != https://* && $url != http://* ]]; then
+    fallback_reason="Enter an HTTP or HTTPS download URL."
+    return 1
+  fi
+  if ! curl -gfsSL --proto '=http,https' --proto-redir '=http,https' \
+    --connect-timeout 15 --max-time 300 -o "$work/custom" -- "$url" || [[ ! -s "$work/custom" ]]; then
+    fallback_reason="Custom URL did not return a non-empty download."
+    return 1
+  fi
+  publish_binary "$work/custom" "$proj_install_dir/$proj"
 }
 
 echo "=========================================="
@@ -191,46 +309,53 @@ esac
 echo "Detected OS: $OS, Architecture: $ARCH"
 echo
 
-# --- Discover tools: top-level repository names from .gitmodules ---
-echo "Discovering tools from .gitmodules..."
-declare -a projects=()
-declare -A project_urls=()
-
-while read -r p_name p_url; do
-  if [ -n "$p_name" ]; then
-    projects+=("$p_name")
-    project_urls["$p_name"]="$p_url"
+for tool in curl jq fzf; do
+  if ! command -v "$tool" >/dev/null; then
+    printf 'Error: %s is required to fetch and select repositories.\n' "$tool" >&2
+    exit 1
   fi
-done < <(parse_gitmodules)
+done
 
-if [ ${#projects[@]} -eq 0 ]; then
-  echo "Error: no tools found in .gitmodules." >&2
+if ! { true </dev/tty; } 2>/dev/null; then
+  echo "Error: the installer needs an interactive terminal." >&2
+  exit 1
+fi
+exec 3<>/dev/tty
+
+echo "Fetching public repositories for $GITHUB_OWNER..."
+if ! public_repos="$(browse_public_repositories)"; then
+  printf 'Error: could not load the public repository index at %s.\n' "$REPOSITORY_INDEX_URL" >&2
+  exit 1
+fi
+if [[ -z $public_repos ]]; then
+  echo "Error: no public repositories found for $GITHUB_OWNER." >&2
   exit 1
 fi
 
-declare -A selected
+declare -a projects=() labels=()
+declare -A selected=() project_repos=()
+while IFS= read -r label; do
+  proj=${label%% *}
+  [[ ! ${project_repos[$proj]:-} ]] || continue
+  projects+=("$proj")
+  labels+=("$label")
+  project_repos[$proj]="$GITHUB_OWNER/$proj"
+done <<< "$public_repos"
 
-# --- Interactive selection --------------------------------------------------
-# Use fzf when a real terminal is available; it opens /dev/tty itself, so a
-# plain pipe supplies the tool list and $(...) captures the selection.
-if [ -r /dev/tty ] && command -v fzf &> /dev/null; then
-  echo "Select projects to install (Use TAB or SPACE to select, ENTER to confirm):"
-  echo "------------------------------------------"
-  fzf_output=$(printf '%s\n' "${projects[@]}" | fzf --multi --bind 'space:toggle' --height=10 --reverse --prompt="Select binaries > ") || true
-  if [ -n "$fzf_output" ]; then
-    while IFS= read -r item; do
-      [ -n "$item" ] && selected[$item]=1
-    done <<< "$fzf_output"
-  fi
+if fzf_output=$(printf '%s\n' "${labels[@]}" | fzf --multi --height=60% --reverse \
+  --header='Type to filter | Tab to select | Enter to confirm | Esc to cancel' \
+  --prompt='Select repositories > '); then
+  while IFS= read -r label; do
+    proj=${label%% *}
+    [[ -n $proj && ${project_repos[$proj]:-} ]] || continue
+    selected[$proj]=1
+  done <<< "$fzf_output"
 else
-  echo "Interactive Checklist (Toggle with [y/n]):"
-  echo "------------------------------------------"
-  for proj in "${projects[@]}"; do
-    read -r -p "Install $proj? (y/N): " choice < /dev/tty || true
-    if [[ "$choice" =~ ^[Yy]$ ]]; then
-      selected[$proj]=1
-    fi
-  done
+  picker_status=$?
+  if [[ $picker_status != 1 && $picker_status != 130 ]]; then
+    echo "Error: fzf failed (exit $picker_status)." >&2
+    exit 1
+  fi
 fi
 
 if [ ${#selected[@]} -eq 0 ]; then
@@ -239,9 +364,15 @@ if [ ${#selected[@]} -eq 0 ]; then
 fi
 
 echo
-read -r -p "Enter installation directory [Default: $DEFAULT_INSTALL_DIR]: " custom_install_dir < /dev/tty || true
+read -r -p "Enter installation directory [Default: $DEFAULT_INSTALL_DIR]: " custom_install_dir <&3 || exit 0
 INSTALL_DIR="${custom_install_dir:-$DEFAULT_INSTALL_DIR}"
-mkdir -p "$INSTALL_DIR"
+mkdir -p -- "$INSTALL_DIR"
+INSTALL_DIR="$(cd -- "$INSTALL_DIR" && pwd -P)"
+scratch="$(mktemp -d)" || exit 1
+pending=""
+trap 'if [[ -n $pending ]]; then rm -f -- "$pending"; fi; rm -rf -- "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo
 echo "------------------------------------------"
@@ -255,141 +386,79 @@ installed_projects=()
 skipped_projects=()
 failed_projects=()
 
-for proj in "${!selected[@]}"; do
+for proj in "${projects[@]}"; do
+  [[ ${selected[$proj]:-} ]] || continue
   outcome=""
+  installed_path=""
+  fallback_reason=""
+  method="release"
+  work="$scratch/$proj"
 
   echo "--> Processing $proj..."
 
-  echo "    Resolving latest release for $proj..."
-  if resolve_and_install_release "$proj"; then
-    outcome="installed"
+  if ! mkdir -- "$work"; then
+    outcome="failed"
+    release_fail_reason="Could not prepare a temporary workspace."
   else
-    echo "    ${release_fail_reason:-Release lookup failed for $proj.}"
+    echo "    Resolving latest release for $proj..."
+    if resolve_and_install_release "$proj"; then
+      outcome="installed"
+    fi
   fi
 
-  # 2. Per-project fallback menu if the pre-compiled download failed
   if [ -z "$outcome" ]; then
-    echo "    ⚠️  Could not fetch a pre-compiled binary for $proj."
+    echo "    $release_fail_reason"
     echo "    Choose a fallback method:"
-    echo "      1) go build (build from local submodule or a shallow on-the-fly clone)"
-    echo "      2) go install (remote Go module proxy installation)"
-    echo "      3) Custom URL (provide a direct download link)"
+    echo "      1) Build from source (detect Go or Cargo)"
+    echo "      2) go install (versioned Go command package)"
+    echo "      3) Custom URL (direct binary download)"
     echo "      4) Skip this project"
-    read -r -p "    Enter choice [1-4] (default 1): " fallback_choice < /dev/tty || true
-    fallback_choice="${fallback_choice:-1}"
-
-    # An unrecognized choice is an invalid selection, not an implicit skip.
-    # Only an explicit "4" means the user chose to skip this project.
+    fallback_reason="Could not install the fallback output."
+    if read -r -p "    Enter choice [1-4] (default 1): " fallback_choice <&3; then
+      fallback_choice="${fallback_choice:-1}"
+    else
+      fallback_choice=""
+    fi
 
     case "$fallback_choice" in
-      1)
-        proj_path="$BIN_DIR/$proj"
-        temp_dir=""
-
-        if [ -d "$proj_path" ] && [ -f "$proj_path/go.mod" ]; then
-          # Local submodule exists and is populated
-          src_dir="$proj_path"
+      1|2|3)
+        if choose_destination; then
+          case "$fallback_choice" in
+            1) method="source build"; build_from_source && outcome="installed" ;;
+            2) method="go install"; install_go_module && outcome="installed" ;;
+            3) method="custom URL"; install_custom_url && outcome="installed" ;;
+          esac
         else
-          # Run via curl | bash or uninitialized submodule: shallow clone on-the-fly
-          temp_dir="$(mktemp -d)"
-          repo_url="${project_urls[$proj]:-https://github.com/$GITHUB_OWNER/$proj.git}"
-          echo "    Cloning repository for $proj from $repo_url..."
-          if ! git clone --depth 1 "$repo_url" "$temp_dir"; then
-            echo "    ❌ Error: Failed to clone repository for $proj."
-            rm -rf "$temp_dir"
-            temp_dir=""
-          fi
-          src_dir="$temp_dir"
+          fallback_reason="Could not prepare the fallback installation directory."
         fi
-
-        if [ -f "$src_dir/go.mod" ]; then
-          pushd "$src_dir" > /dev/null
-
-          build_target="."
-          if [ -d "cmd" ]; then
-            subcmd=$(find cmd -mindepth 1 -maxdepth 1 -type d | head -n 1)
-            if [ -n "$subcmd" ]; then
-              build_target="./$subcmd"
-            fi
-          fi
-
-          read -r -p "    Enter build target [Default: $build_target]: " custom_target < /dev/tty || true
-          build_target="${custom_target:-$build_target}"
-
-          read -r -p "    Override install path for $proj? [Default: $INSTALL_DIR]: " custom_proj_dir < /dev/tty || true
-          proj_install_dir="${custom_proj_dir:-$INSTALL_DIR}"
-          mkdir -p "$proj_install_dir"
-
-          echo "    Building $proj locally from $build_target..."
-          if go build -o "$proj_install_dir/$proj" "$build_target"; then
-            echo "    Successfully built and installed $proj to $proj_install_dir/$proj"
-            outcome="installed"
-          else
-            echo "    ❌ Error: Failed to build $proj from $build_target."
-          fi
-          popd > /dev/null
-        else
-          echo "    ❌ Error: No go.mod found for $proj, cannot build locally."
-        fi
-
-        # Cleanup temp dir if created
-        if [ -n "$temp_dir" ]; then
-          rm -rf "$temp_dir"
-        fi
-        ;;
-      2)
-        read -r -p "    Enter Go module path (e.g., github.com/$GITHUB_OWNER/$proj@latest): " mod_path < /dev/tty || true
-        if [ -n "$mod_path" ]; then
-          read -r -p "    Override install path for $proj? [Default: $INSTALL_DIR]: " custom_proj_dir < /dev/tty || true
-          proj_install_dir="${custom_proj_dir:-$INSTALL_DIR}"
-          mkdir -p "$proj_install_dir"
-
-          export GOBIN="$proj_install_dir"
-          echo "    Running go install for $mod_path..."
-          if go install "$mod_path"; then
-            echo "    Successfully installed $proj via go install to $proj_install_dir/"
-            outcome="installed"
-          else
-            echo "    ❌ Error: Failed to install $proj via go install."
-          fi
-        else
-          echo "    ❌ Error: Module path cannot be empty."
-        fi
-        ;;
-      3)
-        read -r -p "    Enter direct binary download URL for $proj: " custom_url < /dev/tty || true
-        if [ -n "$custom_url" ]; then
-          read -r -p "    Override install path for $proj? [Default: $INSTALL_DIR]: " custom_proj_dir < /dev/tty || true
-          proj_install_dir="${custom_proj_dir:-$INSTALL_DIR}"
-          mkdir -p "$proj_install_dir"
-
-          echo "    Downloading binary from $custom_url..."
-          if curl -fsSL "$custom_url" -o "$proj_install_dir/$proj"; then
-            chmod +x "$proj_install_dir/$proj"
-            echo "    Successfully downloaded and installed $proj to $proj_install_dir/$proj"
-            outcome="installed"
-          else
-            echo "    ❌ Error: Failed to download from $custom_url."
-          fi
-        else
-          echo "    ❌ Error: URL cannot be empty."
-        fi
+        if [[ -z $outcome ]]; then echo "    $fallback_reason" >&2; fi
         ;;
       4)
         echo "    Skipping $proj."
         outcome="skipped"
         ;;
+      "") fallback_reason="No fallback choice was read."; echo "    $fallback_reason" >&2 ;;
       *)
-        echo "    ❌ Error: Invalid fallback choice '$fallback_choice' for $proj."
-        echo "             Expected 1, 2, 3, or 4."
+        fallback_reason="Invalid fallback choice '$fallback_choice' (expected 1–4)."
+        echo "    $fallback_reason" >&2
         ;;
     esac
   fi
 
   case "$outcome" in
-    installed) installed_count=$((installed_count + 1)); installed_projects+=("$proj") ;;
-    skipped)   skipped_count=$((skipped_count + 1));     skipped_projects+=("$proj") ;;
-    *)         failed_count=$((failed_count + 1));       failed_projects+=("$proj") ;;
+    installed)
+      echo "    Installed $proj via $method to $installed_path."
+      installed_count=$((installed_count + 1))
+      installed_projects+=("$proj → $installed_path ($method)${release_fail_reason:+ — $release_fail_reason}")
+      ;;
+    skipped)
+      skipped_count=$((skipped_count + 1))
+      skipped_projects+=("$proj — $release_fail_reason")
+      ;;
+    *)
+      failed_count=$((failed_count + 1))
+      failed_projects+=("$proj — $release_fail_reason${fallback_reason:+ Fallback: $fallback_reason}")
+      ;;
   esac
   echo
 done

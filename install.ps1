@@ -2,7 +2,7 @@
 .SYNOPSIS
     Dotfiles binary installer (Windows / PowerShell 5.1+)
 .DESCRIPTION
-    Discovers projects from .gitmodules (locally or remotely), prompts for interactive
+    Discovers public projects from GitHub, prompts for interactive
     project selection and installation directory, resolves latest GitHub release assets
     without the GitHub API, installs direct binary or archive assets, offers fallback
     methods, accounts for every project as Installed/Skipped/Failed, and reports a
@@ -13,8 +13,6 @@ $ErrorActionPreference = "Stop"
 
 # 1. Installer Constants
 $GITHUB_OWNER = "divijg19"
-$GITHUB_REPO = "dotfiles"
-$DOTFILES_RAW_URL = "https://raw.githubusercontent.com/$GITHUB_OWNER/$GITHUB_REPO/main"
 $DEFAULT_INSTALL_DIR = Join-Path $HOME ".local\bin"
 
 # 2. Architecture Detection
@@ -39,63 +37,55 @@ $ARCH = switch ($nativeArch) {
     }
 }
 
-# 3. .gitmodules Acquisition
-function Get-GitmodulesContent {
-    $localPath = if ($PSScriptRoot) { Join-Path $PSScriptRoot ".gitmodules" } else { ".gitmodules" }
-
-    if (Test-Path $localPath) {
-        Get-Content $localPath -Raw
-    } else {
+# Public repository discovery; release resolution uses GitHub web redirects.
+function Get-PublicRepositories {
+    $seen = @{}
+    $page = 1
+    do {
+        $uri = "https://api.github.com/users/$GITHUB_OWNER/repos?type=owner&sort=full_name&per_page=100&page=$page"
         try {
-            $uri = "$DOTFILES_RAW_URL/.gitmodules"
-            $response = Invoke-WebRequest -Uri $uri -UseBasicParsing
-            if (-not $response.Content) {
-                throw "Received empty response from $uri"
+            $content = (Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 30).Content
+            if ($content -notmatch '^\s*\[') {
+                throw "Expected a JSON repository list."
             }
-            $response.Content
+            $repositories = ConvertFrom-Json -InputObject $content
         }
         catch {
-            throw "Failed to retrieve .gitmodules: $($_.Exception.Message)"
-        }
-    }
-}
-
-# 4. Parse .gitmodules
-function Get-ProjectsFromGitmodules {
-    param([string]$content)
-
-    $projects = @()
-    $currentName = $null
-
-    foreach ($line in ($content -split "`r?`n")) {
-        if ($line -match '^\[submodule\s+"bin/([^"]+)"\]') {
-            $currentName = $matches[1]
-        }
-        elseif ($line -match '^\s*url\s*=\s*(.+)$') {
-            $url = $matches[1].Trim()
-            $url = $url -replace '^git@github-[^:]+:', 'https://github.com/'
-            $url = $url -replace '^git@github\.com:', 'https://github.com/'
-
-            if ($currentName) {
-                $projects += [pscustomobject]@{
-                    Name = $currentName
-                    Url  = $url
-                }
-                $currentName = $null
+            $status = [int]$_.Exception.Response.StatusCode
+            if ($status -in 403, 429) {
+                throw "GitHub denied repository discovery or rate-limited the request (HTTP $status)."
             }
+            throw "Could not fetch public repositories for $GITHUB_OWNER (page $page): $($_.Exception.Message)"
         }
-    }
 
-    return $projects
+        foreach ($repo in $repositories) {
+            if ($repo.private -ne $false -or $repo.owner.login -ne $GITHUB_OWNER) {
+                continue
+            }
+            $name = $repo.name
+            if ($name -notmatch '\A[a-zA-Z0-9_.-]+\z' -or $name -in '.', '..') {
+                throw "GitHub returned an invalid repository name on page $page."
+            }
+            if ($seen.ContainsKey($name)) {
+                continue
+            }
+            $seen[$name] = $true
+            $label = $name
+            if ($repo.archived) { $label += " [archived]" }
+            if ($repo.fork) { $label += " [fork]" }
+            [pscustomobject]@{ Name = $name; Repository = "$GITHUB_OWNER/$name"; Label = $label }
+        }
+        $page += 1
+    } while (@($repositories).Count -eq 100)
 }
 
 # 5. API-free Release Resolver
 function Resolve-LatestRelease {
     param(
-        [string]$owner,
+        [string]$repository,
         [string]$proj
     )
-    $url = "https://github.com/$owner/$proj/releases/latest"
+    $url = "https://github.com/$repository/releases/latest"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.AllowAutoRedirect = $false
     $res = $null
@@ -109,7 +99,7 @@ function Resolve-LatestRelease {
             }
             throw "Could not resolve latest release tag from redirect location for $proj."
         }
-        throw "Unexpected status code resolving latest release for $proj: $statusCode"
+        throw "Unexpected status code resolving latest release for ${proj}: $statusCode"
     }
     catch {
         if ($_.Exception.Response) {
@@ -121,7 +111,7 @@ function Resolve-LatestRelease {
         if ($_.Exception.Message -match "No published GitHub release" -or $_.Exception.Message -match "Could not resolve latest release") {
             throw $_.Exception.Message
         }
-        throw "Could not resolve latest release for $proj: $($_.Exception.Message)"
+        throw "Could not resolve latest release for ${proj}: $($_.Exception.Message)"
     }
     finally {
         if ($null -ne $res) {
@@ -151,6 +141,7 @@ function Get-ReleaseAssetCandidates {
         foreach ($archV in $archVariants) {
             $candidates += "$projLower-$tag-$osV-$archV"
             $candidates += "$projLower-$tag-$osV-$archV.exe"
+            $candidates += "${projLower}_${tag}_${osV}_${archV}.exe"
             $candidates += "$projLower-$tag-$osV-$archV.zip"
             $candidates += "${projLower}_${tag}_${osV}_${archV}.zip"
         }
@@ -160,14 +151,14 @@ function Get-ReleaseAssetCandidates {
 
 function Resolve-ReleaseAsset {
     param(
-        [string]$owner,
+        [string]$repository,
         [string]$proj,
         [string]$tag,
         [string]$arch
     )
     $candidates = Get-ReleaseAssetCandidates -proj $proj -tag $tag -arch $arch
     foreach ($candidate in $candidates) {
-        $candidateUrl = "https://github.com/$owner/$proj/releases/latest/download/$candidate"
+        $candidateUrl = "https://github.com/$repository/releases/download/$tag/$candidate"
         $req = [System.Net.HttpWebRequest]::Create($candidateUrl)
         $req.Method = "HEAD"
         $req.AllowAutoRedirect = $true
@@ -541,23 +532,20 @@ try {
     Write-Host "Detected OS: windows"
     Write-Host "Architecture: $ARCH"
     Write-Host ""
-    Write-Host "Discovering tools from .gitmodules..."
+    Write-Host "Fetching public repositories for $GITHUB_OWNER..."
 
-    $content = Get-GitmodulesContent
-    $projects = Get-ProjectsFromGitmodules -content $content
+    $projects = @(Get-PublicRepositories)
 
     if ($null -eq $projects -or $projects.Count -eq 0) {
-        throw "Error: no tools found in .gitmodules."
+        throw "No public repositories found for $GITHUB_OWNER."
     }
 
     # Interactive Project Selection
     $selected = @()
-    $selectedUrls = @{}
     foreach ($p in $projects) {
-        $choice = Read-Host "Install $($p.Name)? (y/N)"
+        $choice = Read-Host "Install $($p.Label)? (y/N)"
         if ($choice -match '^[Yy]$') {
-            $selected += $p.Name
-            $selectedUrls[$p.Name] = $p.Url
+            $selected += $p
         }
     }
 
@@ -588,16 +576,18 @@ try {
     # Installation Execution
     Write-Host ""
     Write-Host "Installing selected projects..."
-    foreach ($projectName in $selected) {
+    foreach ($project in $selected) {
+        $projectName = $project.Name
+        $repository = $project.Repository
         Write-Host ""
         Write-Host "Installing $projectName..."
         $outcome = $null
         $note = ""
         try {
-            $tag = Resolve-LatestRelease -owner $GITHUB_OWNER -proj $projectName
+            $tag = Resolve-LatestRelease -repository $repository -proj $projectName
             Write-Host "  -> Resolved tag: $tag"
 
-            $resolved = Resolve-ReleaseAsset -owner $GITHUB_OWNER -proj $projectName -tag $tag -arch $ARCH
+            $resolved = Resolve-ReleaseAsset -repository $repository -proj $projectName -tag $tag -arch $ARCH
             Write-Host "  -> Resolved asset: $($resolved.AssetName) ($($resolved.Kind))"
 
             Install-ReleaseAsset -resolved $resolved -proj $projectName -targetDir $targetDir
@@ -607,7 +597,7 @@ try {
         catch {
             $note = $_.Exception.Message
             Write-Host "  ! $note"
-            $fallbackResult = Invoke-Fallback -proj $projectName -repoUrl $selectedUrls[$projectName] -targetDir $targetDir
+            $fallbackResult = Invoke-Fallback -proj $projectName -repoUrl "https://github.com/$repository.git" -targetDir $targetDir
             $outcome = $fallbackResult.Status
             $note = "$note; Fallback: $($fallbackResult.Message)"
         }
