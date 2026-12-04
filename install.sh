@@ -11,13 +11,6 @@ DEFAULT_INSTALL_DIR="${HOME}/.local/bin"
 GITHUB_OWNER="divijg19"
 REPOSITORY_INDEX_URL="https://raw.githubusercontent.com/$GITHUB_OWNER/dotfiles/repository-index/repositories.json"
 
-if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
-  DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
-else
-  DOTFILES=""
-fi
-BIN_DIR="${DOTFILES:+$DOTFILES/bin}"
-
 browse_public_repositories() {
   local response
   response="$(curl -fsSL --max-time 30 "$REPOSITORY_INDEX_URL")" || return 1
@@ -173,19 +166,14 @@ choose_destination() {
 build_from_source() {
   local src="$work/source" target reply package cmd_dir
   local -a toolchains=() go_targets=()
-  if [[ -n $BIN_DIR && ( -f "$BIN_DIR/$proj/go.mod" || -f "$BIN_DIR/$proj/Cargo.toml" ) ]]; then
-    src="$BIN_DIR/$proj"
-    echo "    Using local source at $src."
-  else
-    if ! command -v git >/dev/null; then
-      fallback_reason="Git is needed to fetch source."
-      return 1
-    fi
-    printf '    Fetching source from %s...\n' "${project_repos[$proj]}"
-    if ! git clone --depth 1 -- "https://github.com/${project_repos[$proj]}.git" "$src"; then
-      fallback_reason="Could not clone source."
-      return 1
-    fi
+  if ! command -v git >/dev/null; then
+    fallback_reason="Git is needed to fetch source."
+    return 1
+  fi
+  printf '    Fetching source from %s...\n' "${project_repos[$proj]}"
+  if ! git clone --depth 1 -- "https://github.com/${project_repos[$proj]}.git" "$src"; then
+    fallback_reason="Could not clone source."
+    return 1
   fi
 
   [[ ! -f "$src/go.mod" ]] || toolchains+=(go)

@@ -146,14 +146,20 @@ place() {
 if [[ $DRY_RUN == 0 ]]; then
   mkdir -p -- "$CONFIG_HOME"
 fi
-if [[ -L "$CONFIG_HOME/fish" ]]; then
-  printf 'Fish uses a symlinked config directory. Its private files stay in the old directory.\n'
-fi
+declare -A preserved_dirs=()
 
 for dir in fish fish/completions fish/conf.d fish/functions atuin tmux yazi zed; do
+  app=${dir%%/*}
+  [[ ! ${preserved_dirs[$app]:-} ]] || continue
+  if [[ $dir == "$app" && -L "$CONFIG_HOME/$dir" &&
+        $(realpath -e -- "$CONFIG_HOME/$dir") == "$DOTFILES/$dir" ]]; then
+    preserved_dirs[$app]=1
+    continue
+  fi
   place "$CONFIG_HOME/$dir"
 done
 for rel in "${SOURCE_DIRS[@]}" "${SOURCE_FILES[@]}"; do
+  [[ ! ${preserved_dirs[${rel%%/*}]:-} ]] || continue
   place "$CONFIG_HOME/${rel#starship/}" "$DOTFILES/$rel"
 done
 
