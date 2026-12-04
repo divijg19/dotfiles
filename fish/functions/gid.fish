@@ -145,7 +145,7 @@ function __gid_signing --argument-names mode root
         if test -z "$key"; and test -n "$default_key"
             set key_field "Key command" "$default_key"
         end
-        __gid_fields Format "$display_format" $key_field Commits "$commits" Verification "Not tested"
+        __gid_fields Format "$display_format" $key_field Commits "$commits"
         return 0
     end
 
@@ -482,10 +482,11 @@ function gid --description "Inspect Git identity, signing, and authentication"
             __gid_identity
             __gid_signing info "$root"
             __gid_heading Authentication
-            __gid_fields "SSH host" "$host" Expected "$account" Verification "Not tested"
+            __gid_fields "SSH host" "$host"
             __gid_remotes info "$host"
             set -l remote_status $status
             __gid_origins
+            printf '\n  Configuration only. Run `gid check` for diagnostics.\n'
             test $remote_status -ne 1
     end
 end
