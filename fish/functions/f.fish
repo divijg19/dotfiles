@@ -1,11 +1,12 @@
 function f
-    set -l target (fd $argv | fzf --query="$argv")
+    set -l target (__dotfiles_pick_path f $argv)
+    or return $status
 
-    test -z "$target"; and return
+    test -z "$target"; and return 0
 
     if test -d "$target"
-        cd "$target"
+        cd -- "$target"
     else
-        command nvim -- "$target"; or command vim -- "$target"; or command vi -- "$target"
+        v -- "$target"
     end
 end

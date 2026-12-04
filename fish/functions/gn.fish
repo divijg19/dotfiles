@@ -19,6 +19,11 @@ function gn --description 'Initialize a profile-aware GitHub repository'
         return 2
     end
 
+    if not command -q git
+        echo 'gn: git is required.' >&2
+        return 127
+    end
+
     set -l target (path resolve -- "$argv[1]")
     or return 1
 

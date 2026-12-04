@@ -27,6 +27,11 @@ function gcl --description 'Clone a GitHub repository using configured SSH or HT
         return 2
     end
 
+    if not command -q git
+        echo 'gcl: git is required.' >&2
+        return 127
+    end
+
     set -l owner $argv[1]
     set -l repo $argv[2]
     set -l clone_options $argv[3..-1]
