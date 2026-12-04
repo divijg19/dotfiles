@@ -8,10 +8,10 @@
 
 [credential "https://github.com"]
 	helper = 
-	helper = !/usr/bin/gh auth git-credential
+	helper = "!\"$HOME/.local/bin/gh\" auth git-credential"
 [credential "https://gist.github.com"]
 	helper = 
-	helper = !/usr/bin/gh auth git-credential
+	helper = "!\"$HOME/.local/bin/gh\" auth git-credential"
 
 [gpg]
   format = ssh
@@ -26,8 +26,7 @@
   required = true
 
 [gid]
-  profile = divijg19
-  owner = divijg19
+  account = divijg19
   sshHost = github-divijg19
 
 [gpg "ssh"]

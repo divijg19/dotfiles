@@ -1,0 +1,27 @@
+#!/bin/sh
+set +x
+
+native=/usr/bin/gh
+
+fail() {
+    printf 'gh resolver: %s\n' "$1" >&2
+    shift
+    if [ "$#" -eq 3 ] && [ "$1 $2 $3" = 'auth git-credential get' ]; then
+        # Stop Git from falling back to another helper or prompting.
+        printf 'quit=true\n'
+    fi
+    exit 1
+}
+
+[ -x "$native" ] || fail 'Native gh is unavailable at /usr/bin/gh.' "$@"
+account=$(command git config --get gid.account 2>/dev/null) &&
+    [ -n "$account" ] || fail 'No effective gid.account is configured.' "$@"
+
+# Read only the named account's stored credential, even under inherited CI tokens.
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+GH_TOKEN=$(GH_DEBUG= GH_PROMPT_DISABLED=1 "$native" auth token --no-refresh \
+    --hostname github.com --user="$account" </dev/null 2>/dev/null) &&
+    [ -n "$GH_TOKEN" ] || fail 'No stored credential for gid.account; manage it with /usr/bin/gh auth.' "$@"
+export GH_TOKEN
+
+exec "$native" "$@"
