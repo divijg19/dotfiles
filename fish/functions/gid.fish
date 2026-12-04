@@ -1,335 +1,491 @@
-# Internal presentation helpers.
+function __gid_color
+    if isatty stdout; and not set -q NO_COLOR
+        set_color $argv
+    end
+end
 
 function __gid_heading
-    set_color --bold cyan
-    echo
-    echo "  $argv"
-    set_color normal
+    __gid_color --bold cyan
+    printf '\n  %s\n' "$argv"
+    __gid_color normal
 end
 
-function __gid_field
-    set -l label $argv[1]
-    set -l value (string join " " -- $argv[2..-1])
-
-    set_color --dim
-    printf "  %-13s" "$label"
-    set_color normal
-    printf "%s\n" "$value"
+function __gid_fields
+    set -l width 0
+    set -l fields $argv
+    while set -q fields[2]
+        set -l length (string length -- "$fields[1]")
+        if test $length -gt $width
+            set width $length
+        end
+        set -e fields[1..2]
+    end
+    while set -q argv[2]
+        set -l value "$argv[2]"
+        test -n "$value"; or set value "Not set"
+        __gid_color --dim
+        printf '  %-*s  ' $width "$argv[1]"
+        __gid_color normal
+        printf '%s\n' "$value"
+        set -e argv[1..2]
+    end
 end
 
-function __gid_result
-    set -l kind $argv[1]
-    set -l message (string join " " -- $argv[2..-1])
-
-    switch $kind
+function __gid_result --argument-names kind label message
+    set -l code 0
+    switch "$kind"
         case PASS
-            set_color --bold green
+            __gid_color --bold green
         case WARN
-            set_color --bold yellow
+            __gid_color --bold yellow
+            set code 3
         case FAIL
-            set_color --bold red
-        case '*'
-            set_color normal
+            __gid_color --bold red
+            set code 1
     end
-
-    printf "  %-5s" "$kind"
-    set_color normal
-    printf " %s\n" "$message"
+    printf '  %s' "$kind"
+    __gid_color normal
+    printf '  %s · %s\n' "$label" "$message"
+    if set -q argv[4]
+        printf '    %s\n' $argv[4..-1]
+    end
+    return $code
 end
 
-function __gid_rule
-    set_color --dim
-    echo "  "(string repeat -n 42 "─")
-    set_color normal
+function __gid_short_path --argument-names path
+    if test "$path" = "$HOME"
+        echo '~'
+    else if test -n "$HOME"
+        string replace -r -- '^'(string escape --style=regex -- "$HOME/") '~/' "$path"
+    else
+        printf '%s\n' "$path"
+    end
 end
 
-function gid --description "Inspect Git identity, signing, and SSH configuration"
-    set -l mode info
-
-    if test (count $argv) -gt 1
-        echo "Usage: gid [check|ssh|remotes|help]"
-        return 2
+function __gid_ident --argument-names role
+    set -l options
+    if test "$argv[2]" = configured
+        # Ask Git for the configured identity without environment or machine defaults.
+        set -fu GIT_"$role"_NAME
+        set -fu GIT_"$role"_EMAIL
+        set -fu GIT_"$role"_DATE
+        set -fu EMAIL
+        set options -c user.useConfigOnly=true
     end
+    # The date can differ across calls (or be overridden); compare only the identity.
+    git $options var GIT_"$role"_IDENT 2>/dev/null |
+        string match -rg '^(.+ <[^<>]+>) -?[0-9]+ [+-][0-9]{4}$'
+end
 
-    if test (count $argv) -eq 1
-        set mode $argv[1]
+function __gid_identity
+    __gid_heading Identity
+    set -l author (__gid_ident AUTHOR)
+    set -l committer (__gid_ident COMMITTER)
+    set -l fields
+    set -l shared 0
+    if test -n "$author"; and test "$author" = "$committer"
+        set -l parts (string match -rg '^(.+) <([^<>]+)>$' -- "$author")
+        set -a fields Name "$parts[1]" Email "$parts[2]"
+        set shared 1
     end
-
-    if not contains -- $mode info check ssh remotes help
-        echo "Usage: gid [check|ssh|remotes|help]"
-        return 2
+    for label in Author Committer
+        set -l role (string upper -- "$label")
+        set -l actual "$author"
+        test "$label" = Committer; and set actual "$committer"
+        set -l expected (__gid_ident "$role" configured)
+        set -l description "Matches configuration"
+        if test -z "$actual"
+            set description "Could not resolve a complete identity"
+        else if test -z "$expected"
+            set description "No complete configured identity"
+        else if test "$expected" != "$actual"
+            set description "Differs from configuration; configured: $expected"
+        end
+        if test $shared -eq 0; and test -n "$actual"
+            set description "$actual ($description)"
+        end
+        set -a fields "$label" "$description"
     end
+    __gid_fields $fields
+end
 
-    if test "$mode" = help
-        set_color --bold
-        echo gid
-        set_color normal
-        echo "  Git identity, signing, and SSH diagnostics"
-        echo
-        echo "  gid             Inspect effective configuration"
-        echo "  gid check       Validate identity, signing, and remotes"
-        echo "  gid ssh         Test SSH authentication"
-        echo "  gid remotes     Inspect remote URLs"
-        echo "  gid help        Show this help"
+function __gid_check_identity --argument-names label
+    set -l role (string upper -- "$label")
+    set -l expected (__gid_ident "$role" configured)
+    set -l actual (__gid_ident "$role")
+    if test -n "$actual"; and test "$actual" = "$expected"
+        __gid_result PASS "$label" "Matches configured identity"
         return 0
     end
 
-    if not git rev-parse --is-inside-work-tree >/dev/null 2>&1
-        __gid_result FAIL "Not inside a Git working tree."
+    set -l reason "Resolved identity differs from configuration"
+    if test -z "$expected"
+        set reason "No complete configured identity"
+    else if test -z "$actual"
+        set reason "Git could not resolve a complete identity"
+    end
+    __gid_result FAIL "$label" "$reason"
+    __gid_fields Expected "$expected" Actual "$actual"
+    return 1
+end
+
+function __gid_signing --argument-names mode root
+    set -l format (git config --default openpgp --get gpg.format | string collect)
+    set -l auto (git config --bool --default false --get commit.gpgsign 2>/dev/null; or echo invalid)
+    set -l key (git config --path --get user.signingKey 2>/dev/null | string collect)
+    set -l default_key (git config --get gpg.ssh.defaultKeyCommand | string collect)
+    if test "$mode" = info
+        __gid_heading Signing
+        set -l commits Disabled
+        test "$auto" = true; and set commits Enabled
+        test "$auto" = invalid; and set commits Invalid
+        set -l display_format "$format"
+        test "$format" = ssh; and set display_format SSH
+        set -l key_field Key (__gid_short_path "$key" | string collect -a)
+        if test -z "$key"; and test -n "$default_key"
+            set key_field "Key command" "$default_key"
+        end
+        __gid_fields Format "$display_format" $key_field Commits "$commits" Verification "Not tested"
+        return 0
+    end
+
+    set -l issues
+    if test "$format" != ssh
+        set -a issues "Expected gpg.format=ssh; actual: $format."
+    end
+    if test "$auto" != true
+        set -a issues "Expected commit.gpgSign=true; actual: $auto."
+    end
+    if test "$format" = ssh
+        if test -z "$key"
+            test -n "$default_key"; or set -a issues "No SSH signing key is configured."
+        else if not string match -rq '^(key::|ssh-)' -- "$key"
+            set -l path "$key"
+            string match -q '/*' -- "$path"; or set path "$root/$path"
+            if not test -f "$path"; or not test -r "$path"
+                set -a issues "Signing key file is missing or unreadable: "(__gid_short_path "$key")
+            end
+        end
+    end
+    if set -q issues[1]
+        __gid_result FAIL Signing "SSH commit signing is misconfigured" $issues
+    else if test -z "$key"
+        __gid_result WARN Signing "Signing key is selected by command; key availability was not checked"
+    else
+        __gid_result PASS Signing "SSH signing configured"
+    end
+end
+
+function __gid_host_valid --argument-names host
+    string match -rq '^[a-zA-Z0-9][a-zA-Z0-9_.-]*\z' -- "$host"
+end
+
+function __gid_remote_transport --argument-names url expected_host
+    # Status 4 denotes a URL outside the GitHub transport policy.
+    string match -iq 'file://*' -- "$url"; and return 4
+    # Parse the authority only; owner and repository names say nothing about authentication.
+    string match -rq '^(?<transport>[^:/]+)://(?:(?<user>[^/@]*)@)?(?<host>[^/:?#]+)(?::(?<port>[^/?#]*))?(?:[/?#]|\z)' -- "$url"
+    or string match -rq '^(?:(?<user>[^@/:]+)@)?(?<host>[^/:]+):[^:]' -- "$url"
+    __gid_host_valid "$host"; or return 4
+    set host (string lower -- (string trim -r -c . -- "$host"))
+    set -l ssh_transport 1
+    if not contains -- "$transport" '' ssh git+ssh ssh+git
+        set ssh_transport 0
+    end
+
+    if not contains -- "$host" "$expected_host" github.com ssh.github.com; and not string match -q 'github-*' -- "$host"
+        if test $ssh_transport -eq 0
+            return 4
+        end
+        set -l options
+        test -n "$user"; and set -a options -l "$user"
+        test -n "$port"; and set -a options -p "$port"
+        set -l config (command ssh -G -o CanonicalizeHostname=no $options -- "$host" 2>/dev/null)
+        or begin
+            printf "Could not determine whether '%s' is a GitHub SSH alias.\n" "$host"
+            return 3
+        end
+        if not string match -irq '^hostname (github\.com|ssh\.github\.com)\.?\z' -- $config
+            return 4
+        end
+    end
+
+    if test -z "$expected_host"
+        echo "Cannot validate GitHub transport; gid.sshHost is unset."
+        return 3
+    else if test $ssh_transport -eq 1; and test "$host" = "$expected_host"; and test "$user" = git
+        if test -n "$port"; and not string match -rq '^[0-9]+\z' -- "$port"
+            echo "Invalid SSH port: $port"
+            return 1
+        end
+        return 0
+    else
+        echo "GitHub remote must use SSH as git@$expected_host."
+        return 1
+    end
+end
+
+function __gid_remotes --argument-names mode host
+    if test "$mode" != check
+        __gid_heading Remotes
+    end
+    set -l remotes (git remote 2>/dev/null)
+    or begin
+        __gid_result FAIL Remotes "Could not list Git remotes"
+        return 1
+    end
+    if not set -q remotes[1]
+        __gid_result WARN Remotes "No remotes configured"
+        return $status
+    end
+
+    set -l errors
+    set -l warnings
+    set -l matched 0
+    if test "$mode" != info; and test -n "$host"; and not __gid_host_valid "$host"
+        set -a errors "Invalid gid.sshHost: $host"
+    end
+    set -l expected_host (string lower -- (string trim -r -c . -- "$host"))
+    for remote in $remotes
+        set -l fetch (git remote get-url --all -- "$remote" 2>/dev/null)
+        or set -a errors "$remote: Could not resolve fetch URLs."
+        set -l push (git remote get-url --all --push -- "$remote" 2>/dev/null)
+        or set -a errors "$remote: Could not resolve push URLs."
+
+        set -l directions "Fetch & push"
+        if test "$(string join \n -- $fetch)" != "$(string join \n -- $push)"
+            set directions Fetch Push
+        end
+        set -l fields
+        for direction in $directions
+            set -l urls $fetch
+            test "$direction" = Push; and set urls $push
+            for url in $urls
+                # Keep embedded URL passwords/tokens out of diagnostics.
+                set -l display (string replace -ri '^((?:https?|ftp)://)[^/@]+@|^([^:/]+://)[^/@]*:[^/@]*@' '$1$2[redacted]@' -- "$url")
+                set -a fields "$direction" "$display"
+                if test "$mode" != info
+                    set -l issue (__gid_remote_transport "$url" "$expected_host")
+                    switch $status
+                        case 0
+                            set matched 1
+                        case 1
+                            set -a errors "$remote ($direction): $issue Actual: $display"
+                        case 3
+                            set -a warnings "$remote ($direction): $issue"
+                    end
+                end
+            end
+        end
+        if test "$mode" != check
+            printf '\n  %s\n' "$remote"
+            __gid_fields $fields
+        end
+    end
+    if set -q errors[1]
+        __gid_result FAIL Remotes "Remote transport problems found" $errors $warnings
+    else if set -q warnings[1]
+        __gid_result WARN Remotes "Could not validate every remote" $warnings
+    else if test "$mode" != info
+        if test $matched -eq 1
+            __gid_result PASS Remotes "All GitHub transport aliases match"
+        else
+            __gid_result PASS Remotes "No GitHub remotes to validate"
+        end
+    else
+        return 0
+    end
+end
+
+function __gid_account_result --argument-names service expected actual
+    if test -z "$actual"
+        __gid_result FAIL "$service" "Authentication could not be confirmed" $argv[4..-1]
+    else if test (string lower -- "$actual") != (string lower -- "$expected")
+        __gid_result FAIL "$service" "Authentication does not match repository identity"
+        __gid_fields Expected "$expected" Actual "$actual"
+        return 1
+    else
+        __gid_result PASS "$service" "Authenticated as $actual"
+    end
+end
+
+function __gid_ssh --argument-names account host
+    if test -z "$account"; or not __gid_host_valid "$host"
+        __gid_result FAIL SSH "Verification requires gid.account and a valid gid.sshHost"
+        return 1
+    end
+    if not command -sq ssh
+        __gid_result FAIL SSH "ssh is unavailable"
+        return 1
+    end
+    set -l output (command ssh -nT -o BatchMode=yes -o ConnectTimeout=8 \
+        -o StrictHostKeyChecking=yes -o CheckHostIP=no -o UpdateHostKeys=no \
+        -o AddKeysToAgent=no -o ControlPath=none \
+        -o PermitLocalCommand=no -o ClearAllForwardings=yes -o ForwardAgent=no -o RemoteCommand=none \
+        -- "git@$host" 2>&1)
+    set -l ssh_status $status
+    # GitHub denies shell access with exit 1 even after successful authentication.
+    set -l login
+    if contains -- $ssh_status 0 1
+        set login (string match -rg "^Hi ([a-zA-Z0-9/-]+)! You've successfully authenticated, but GitHub does not provide shell access\.\$" -- $output)
+    end
+    __gid_account_result SSH "$account" "$login" "SSH exit status: $ssh_status"
+end
+
+function __gid_gh --argument-names account
+    if not command -sq gh
+        __gid_result FAIL "GitHub CLI" "gh is unavailable"
+        return 1
+    end
+    if test -z "$account"
+        __gid_result FAIL "GitHub CLI" "Verification requires gid.account"
+        return 1
+    end
+    # /user reports the token actually in use, including environment overrides.
+    set -lx GH_PROMPT_DISABLED 1
+    set -lx GH_NO_UPDATE_NOTIFIER 1
+    set -lx GH_NO_EXTENSION_UPDATE_NOTIFIER 1
+    set -l login (command gh api --hostname github.com --method GET user --jq .login 2>/dev/null)
+    or set login
+    __gid_account_result "GitHub CLI" "$account" "$login"
+end
+
+function __gid_origins
+    __gid_heading "Configuration origins"
+    set -l sources
+    set -l groups
+    set -l overrides author.name author.email committer.name committer.email core.sshCommand ssh.variant
+    set -l has_overrides 0
+    for key in gid.account gid.sshHost user.name user.email user.useConfigOnly user.signingKey \
+        commit.gpgSign gpg.format gpg.ssh.program gpg.ssh.defaultKeyCommand \
+        gpg.ssh.allowedSignersFile $overrides
+        set -l entry (git config --null --show-scope --show-origin --get "$key" | string split0)
+        set -q entry[2]; or continue
+        contains -- "$key" $overrides; and set has_overrides 1
+        set -l origin "$entry[2]"
+        if string match -q 'file:*' -- "$origin"
+            set origin (__gid_short_path (string sub -s 6 -- "$origin"))
+        end
+        set -l source "$entry[1] · $origin"
+        set -l index (contains -i -- "$source" $sources)
+        if test -n "$index"
+            set groups[$index] "$groups[$index] $key"
+        else
+            set -a sources "$source"
+            set -a groups "$key"
+        end
+    end
+    set -l index 0
+    for source in $sources
+        set index (math $index + 1)
+        printf '\n  %s\n' "$source"
+        printf '    %s\n' (string split ' ' -- "$groups[$index]")
+    end
+    if not set -q sources[1]
+        echo "  No identity settings configured."
+    end
+    set -l environment
+    for key in GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL \
+        EMAIL GIT_SSH_COMMAND GIT_SSH GIT_SSH_VARIANT
+        set -qx "$key"; and set -a environment "$key"
+    end
+    if set -q environment[1]
+        printf '\n  Environment overrides: %s\n' (string join ', ' -- $environment)
+    else if test $has_overrides -eq 0
+        echo
+        echo "  No author, committer or transport overrides configured."
+    end
+end
+
+function __gid_check --argument-names root account host
+    set -l passed 0
+    set -l warnings 0
+    set -l failed 0
+    echo
+    for check in Author Committer Signing Remotes SSH "GitHub CLI"
+        switch "$check"
+            case Author Committer
+                __gid_check_identity "$check"
+            case Signing
+                __gid_signing check "$root"
+            case Remotes
+                __gid_remotes check "$host"
+            case SSH
+                __gid_ssh "$account" "$host"
+            case "GitHub CLI"
+                __gid_gh "$account"
+        end
+        switch $status
+            case 0
+                set passed (math $passed + 1)
+            case 3
+                set warnings (math $warnings + 1)
+            case '*'
+                set failed (math $failed + 1)
+        end
+    end
+    set -l warning_label warnings
+    test $warnings -eq 1; and set warning_label warning
+    printf '\n  %d passed · %d %s · %d failed\n' $passed $warnings "$warning_label" $failed
+    echo "  Operational signing not tested."
+    test $failed -eq 0
+end
+
+function gid --description "Inspect Git identity, signing, and authentication"
+    set -l mode "$argv[1]"
+    if set -q argv[2]; or begin
+            set -q argv[1]; and not contains -- "$mode" check ssh remotes help -h --help
+        end
+        echo "Usage: gid [check|ssh|remotes|help|-h|--help]"
+        return 2
+    end
+    if contains -- "$mode" help -h --help
+        __gid_heading GID
+        echo "  Git and GitHub identity diagnostics."
+        echo
+        __gid_fields \
+            gid "Inspect identity and configuration" \
+            "gid check" "Validate identity and authentication" \
+            "gid ssh" "Verify SSH authentication" \
+            "gid remotes" "Inspect remote configuration" \
+            "gid help, -h, --help" "Show help"
+        return 0
+    end
+    if not command -sq git
+        __gid_result FAIL Git "git is unavailable"
+        return 1
+    end
+    set -l inside (git rev-parse --is-inside-work-tree 2>/dev/null)
+    if test "$inside" != true
+        __gid_result FAIL Git "Not inside a Git working tree"
         return 1
     end
 
     set -l root (git rev-parse --show-toplevel)
-    set -l branch (git branch --show-current)
-    set -l profile (git config --get gid.profile 2>/dev/null)
-    set -l ssh_host (git config --get gid.sshHost 2>/dev/null)
-    set -l name (git config --get user.name 2>/dev/null)
-    set -l email (git config --get user.email 2>/dev/null)
-    set -l signingkey (git config --path --get user.signingkey 2>/dev/null)
-    set -l format (git config --get gpg.format 2>/dev/null)
-    set -l signcommits (git config --bool --get commit.gpgsign 2>/dev/null)
-
-    # Default command: show effective configuration.
-    if test "$mode" = info
-        set_color --bold
-        echo
-        echo "  GID"
-        set_color normal
-        set_color --dim
-        echo "  Git environment"
-        set_color normal
-
-        __gid_field Root "$root"
-        __gid_field Branch (test -n "$branch"; and echo "$branch"; or echo detached)
-        __gid_field Profile (test -n "$profile"; and echo "$profile"; or echo unmapped)
-        __gid_field "SSH alias" (test -n "$ssh_host"; and echo "$ssh_host"; or echo unset)
-
-        __gid_heading Identity
-        __gid_field Name (test -n "$name"; and echo "$name"; or echo unset)
-        __gid_field Email (test -n "$email"; and echo "$email"; or echo unset)
-
-        __gid_heading Signing
-        __gid_field Key (test -n "$signingkey"; and echo "$signingkey"; or echo unset)
-        __gid_field Format (test -n "$format"; and echo "$format"; or echo unset)
-        __gid_field Auto-sign (test -n "$signcommits"; and echo "$signcommits"; or echo unset)
-
-        __gid_heading Configuration origins
-        for key in gid.profile gid.sshHost user.name user.email user.signingkey gpg.format commit.gpgsign
-            set -l origin (git config --show-origin --show-scope --get "$key" 2>/dev/null)
-
-            if test -n "$origin"
-                set_color --dim
-                printf "  %-20s" "$key"
-                set_color normal
-                printf "%s\n" "$origin"
-            else
-                set_color --dim
-                printf "  %-20s" "$key"
-                set_color normal
-                echo "Not configured"
-            end
-        end
-
-        __gid_heading Remotes
-        set -l remotes (git remote)
-
-        if test (count $remotes) -eq 0
-            __gid_result WARN "No remotes configured."
-        else
-            for remote in $remotes
-                set_color --bold
-                echo "  $remote"
-                set_color normal
-
-                for url in (git remote get-url --all "$remote" 2>/dev/null)
-                    __gid_field Fetch "$url"
-                end
-
-                for url in (git remote get-url --push --all "$remote" 2>/dev/null)
-                    __gid_field Push "$url"
-                end
-            end
-        end
-
-        if test -z "$profile"
-            __gid_result WARN "gid.profile is not configured."
-        end
-
-        if test -z "$ssh_host"
-            __gid_result WARN "gid.sshHost is not configured."
-        end
-
-        echo
-        return 0
-    end
-
-    # Inspect remotes independently of profile validation.
-    if test "$mode" = remotes
-        __gid_heading "Remote URLs"
-        __gid_field Repository "$root"
-
-        set -l remotes (git remote)
-        set -l failed 0
-
-        if test (count $remotes) -eq 0
-            __gid_result WARN "No remotes configured."
-            return 0
-        end
-
-        for remote in $remotes
+    set -l account (git config --get gid.account | string collect)
+    set -l host (git config --get gid.sshHost | string collect)
+    __gid_heading GID
+    switch "$mode"
+        case ssh
+            __gid_fields "SSH host" "$host" Expected "$account"
             echo
-            set_color --bold
-            echo "  $remote"
-            set_color normal
-
-            for direction in fetch push
-                set -l urls
-
-                if test "$direction" = fetch
-                    set urls (git remote get-url --all "$remote" 2>/dev/null)
-                else
-                    set urls (git remote get-url --push --all "$remote" 2>/dev/null)
-                end
-
-                for url in $urls
-                    __gid_field "$direction" "$url"
-
-                    if string match -rq 'github\.com|github-' -- "$url"
-                        if test -z "$ssh_host"
-                            __gid_result WARN "Cannot validate alias; gid.sshHost is unset."
-                        else if not string match -q "git@$ssh_host:*" -- "$url"; and not string match -q "ssh://git@$ssh_host/*" -- "$url"
-                            __gid_result FAIL "$remote $direction does not use '$ssh_host'."
-                            set failed 1
-                        end
-                    end
-                end
-            end
-        end
-
-        echo
-        if test $failed -eq 0
-            __gid_result PASS "Remote inspection complete."
-            return 0
-        end
-
-        __gid_result FAIL "Remote mismatches found."
-        return 1
+            __gid_ssh "$account" "$host"
+        case remotes
+            __gid_remotes "$mode" "$host"
+            test $status -ne 1
+        case check
+            __gid_fields Repository (path basename -- "$root") Account "$account"
+            __gid_check "$root" "$account" "$host"
+        case ''
+            __gid_fields Root (__gid_short_path "$root") \
+                Branch (git symbolic-ref --quiet --short HEAD; or echo detached) Account "$account"
+            __gid_identity
+            __gid_signing info "$root"
+            __gid_heading Authentication
+            __gid_fields "SSH host" "$host" Expected "$account" Verification "Not tested"
+            __gid_remotes info "$host"
+            set -l remote_status $status
+            __gid_origins
+            test $remote_status -ne 1
     end
-
-    # SSH connectivity requires an explicit local profile mapping.
-    if test "$mode" = ssh
-        if test -z "$profile"; or test -z "$ssh_host"
-            __gid_result FAIL "Configure gid.profile and gid.sshHost first."
-            return 1
-        end
-
-        __gid_heading "SSH authentication"
-        __gid_field Profile "$profile"
-        __gid_field Host "$ssh_host"
-        echo
-
-        set -l output (command ssh -T -o ConnectTimeout=8 "git@$ssh_host" 2>&1)
-        set -l ssh_status $status
-
-        if test -n "$output"
-            printf '%s\n' $output
-        end
-
-        if string match -rq "^Hi .*! You've successfully authenticated" -- "$output"
-            __gid_result PASS "GitHub SSH authentication succeeded."
-            return 0
-        end
-
-        __gid_result FAIL "Authentication not confirmed (exit $ssh_status)."
-        return 1
-    end
-
-    # Validate configuration without changing it.
-    __gid_heading "Configuration check"
-    __gid_field Profile (test -n "$profile"; and echo "$profile"; or echo unmapped)
-
-    set -l failed 0
-
-    if test -z "$profile"
-        __gid_result FAIL "gid.profile is not configured."
-        set failed 1
-    end
-
-    if test -z "$ssh_host"
-        __gid_result FAIL "gid.sshHost is not configured."
-        set failed 1
-    end
-
-    if test -z "$name"
-        __gid_result FAIL "user.name is unset."
-        set failed 1
-    else
-        __gid_result PASS "Author name is configured."
-    end
-
-    if test -z "$email"
-        __gid_result FAIL "user.email is unset."
-        set failed 1
-    else
-        __gid_result PASS "Author email is configured."
-    end
-
-    if test "$format" != ssh
-        __gid_result FAIL "gpg.format must be ssh."
-        set failed 1
-    else
-        __gid_result PASS "SSH signing format is enabled."
-    end
-
-    if test "$signcommits" != true
-        __gid_result FAIL "commit.gpgsign must be true."
-        set failed 1
-    else
-        __gid_result PASS "Automatic commit signing is enabled."
-    end
-
-    if test -z "$signingkey"
-        __gid_result FAIL "user.signingkey is unset."
-        set failed 1
-    else if not test -f "$signingkey"
-        __gid_result FAIL "Signing key file does not exist: $signingkey"
-        set failed 1
-    else
-        __gid_result PASS "Signing key file exists."
-    end
-
-    set -l remotes (git remote)
-
-    if test (count $remotes) -eq 0
-        __gid_result WARN "No remotes configured."
-    else if test -n "$ssh_host"
-        for remote in $remotes
-            for direction in fetch push
-                set -l urls
-
-                if test "$direction" = fetch
-                    set urls (git remote get-url --all "$remote" 2>/dev/null)
-                else
-                    set urls (git remote get-url --push --all "$remote" 2>/dev/null)
-                end
-
-                for url in $urls
-                    if string match -rq 'github\.com|github-' -- "$url"
-                        if not string match -q "git@$ssh_host:*" -- "$url"; and not string match -q "ssh://git@$ssh_host/*" -- "$url"
-                            __gid_result FAIL "$remote $direction does not use '$ssh_host': $url"
-                            set failed 1
-                        end
-                    end
-                end
-            end
-        end
-    end
-
-    echo
-    if test $failed -ne 0
-        __gid_result FAIL "Configuration check failed."
-        return 1
-    end
-
-    __gid_result PASS "Configuration check passed."
 end
