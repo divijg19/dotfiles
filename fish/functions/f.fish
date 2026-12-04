@@ -6,6 +6,6 @@ function f
     if test -d "$target"
         cd "$target"
     else
-        nvim "$target"
+        command nvim -- "$target"; or command vim -- "$target"; or command vi -- "$target"
     end
 end

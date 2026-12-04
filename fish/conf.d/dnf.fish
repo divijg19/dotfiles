@@ -1,3 +1,5 @@
+command -sq dnf; or return
+
 abbr -a upg 'sudo dnf upgrade -y'
 abbr -a upgr 'sudo dnf upgrade --refresh -y'
 abbr -a upgc 'sudo dnf upgrade --refresh --assumeno'
