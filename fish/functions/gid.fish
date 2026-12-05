@@ -5,34 +5,52 @@ function __gid_color
 end
 
 function __gid_heading
+    printf '  '
     __gid_color --bold cyan
-    printf '\n  %s\n' "$argv"
+    printf '%s' "$argv[1]"
     __gid_color normal
+    printf '\n'
+end
+
+function __gid_section
+    printf '\n'
+    __gid_heading "$argv[1]"
+end
+
+# The first line follows a label; explicit continuation lines use its value column.
+function __gid_value --argument-names column value
+    set -l lines (string split \n -- "$value")
+    printf '%s\n' "$lines[1]"
+    for line in $lines[2..-1]
+        if test -n "$line"
+            printf '%*s%s\n' $column '' "$line"
+        else
+            printf '\n'
+        end
+    end
 end
 
 function __gid_fields
-    set -l width 0
-    set -l fields $argv
-    while set -q fields[2]
-        set -l length (string length -- "$fields[1]")
-        if test $length -gt $width
-            set width $length
-        end
-        set -e fields[1..2]
-    end
+    set -l gutter $argv[1]
+    set -l width $argv[2]
+    set -e argv[1..2]
+    set -l column (math "$gutter + $width + 2")
     while set -q argv[2]
         set -l value "$argv[2]"
         test -n "$value"; or set value "Not set"
+        printf '%*s' $gutter ''
         __gid_color --dim
-        printf '  %-*s  ' $width "$argv[1]"
+        printf '%-*s' $width "$argv[1]"
         __gid_color normal
-        printf '%s\n' "$value"
+        printf '  '
+        __gid_value $column "$value"
         set -e argv[1..2]
     end
 end
 
 function __gid_result --argument-names kind label message
     set -l code 0
+    printf '  '
     switch "$kind"
         case PASS
             __gid_color --bold green
@@ -43,11 +61,13 @@ function __gid_result --argument-names kind label message
             __gid_color --bold red
             set code 1
     end
-    printf '  %s' "$kind"
+    printf '%s' "$kind"
     __gid_color normal
-    printf '  %s · %s\n' "$label" "$message"
-    if set -q argv[4]
-        printf '    %s\n' $argv[4..-1]
+    printf '  %-10s  ' "$label"
+    __gid_value 20 "$message"
+    for detail in $argv[4..-1]
+        printf '%20s' ''
+        __gid_value 20 "$detail"
     end
     return $code
 end
@@ -78,7 +98,7 @@ function __gid_ident --argument-names role
 end
 
 function __gid_identity
-    __gid_heading Identity
+    __gid_section Identity
     set -l author (__gid_ident AUTHOR)
     set -l committer (__gid_ident COMMITTER)
     set -l fields
@@ -106,7 +126,7 @@ function __gid_identity
         end
         set -a fields "$label" "$description"
     end
-    __gid_fields $fields
+    __gid_fields 2 12 $fields
 end
 
 function __gid_check_identity --argument-names label
@@ -125,7 +145,7 @@ function __gid_check_identity --argument-names label
         set reason "Git could not resolve a complete identity"
     end
     __gid_result FAIL "$label" "$reason"
-    __gid_fields Expected "$expected" Actual "$actual"
+    __gid_fields 20 8 Expected "$expected" Actual "$actual"
     return 1
 end
 
@@ -135,7 +155,7 @@ function __gid_signing --argument-names mode root
     set -l key (git config --path --get user.signingKey 2>/dev/null | string collect)
     set -l default_key (git config --get gpg.ssh.defaultKeyCommand | string collect)
     if test "$mode" = info
-        __gid_heading Signing
+        __gid_section Signing
         set -l commits Disabled
         test "$auto" = true; and set commits Enabled
         test "$auto" = invalid; and set commits Invalid
@@ -145,7 +165,7 @@ function __gid_signing --argument-names mode root
         if test -z "$key"; and test -n "$default_key"
             set key_field "Key command" "$default_key"
         end
-        __gid_fields Format "$display_format" $key_field Commits "$commits"
+        __gid_fields 2 12 Format "$display_format" $key_field Commits "$commits"
         return 0
     end
 
@@ -226,8 +246,10 @@ function __gid_remote_transport --argument-names url expected_host
 end
 
 function __gid_remotes --argument-names mode host
-    if test "$mode" != check
-        __gid_heading Remotes
+    if test "$mode" = info
+        __gid_section Remotes
+    else if test "$mode" = remotes
+        printf '\n'
     end
     set -l remotes (git remote 2>/dev/null)
     or begin
@@ -278,9 +300,14 @@ function __gid_remotes --argument-names mode host
             end
         end
         if test "$mode" != check
-            printf '\n  %s\n' "$remote"
-            __gid_fields $fields
+            printf '    %s\n' "$remote"
+            __gid_fields 6 12 $fields
         end
+    end
+    if test "$mode" = remotes; or begin
+            test "$mode" = info; and set -q errors[1]
+        end
+        printf '\n'
     end
     if set -q errors[1]
         __gid_result FAIL Remotes "Remote transport problems found" $errors $warnings
@@ -302,7 +329,7 @@ function __gid_account_result --argument-names service expected actual
         __gid_result FAIL "$service" "Authentication could not be confirmed" $argv[4..-1]
     else if test (string lower -- "$actual") != (string lower -- "$expected")
         __gid_result FAIL "$service" "Authentication does not match repository identity"
-        __gid_fields Expected "$expected" Actual "$actual"
+        __gid_fields 20 8 Expected "$expected" Actual "$actual"
         return 1
     else
         __gid_result PASS "$service" "Authenticated as $actual"
@@ -351,7 +378,7 @@ function __gid_gh --argument-names account
 end
 
 function __gid_origins
-    __gid_heading "Configuration origins"
+    __gid_section "Configuration origins"
     set -l sources
     set -l groups
     set -l overrides author.name author.email committer.name committer.email core.sshCommand ssh.variant
@@ -378,8 +405,9 @@ function __gid_origins
     set -l index 0
     for source in $sources
         set index (math $index + 1)
-        printf '\n  %s\n' "$source"
-        printf '    %s\n' (string split ' ' -- "$groups[$index]")
+        printf '    '
+        __gid_value 4 "$source"
+        printf '      %s\n' (string split ' ' -- "$groups[$index]")
     end
     if not set -q sources[1]
         echo "  No identity settings configured."
@@ -436,19 +464,20 @@ function gid --description "Inspect Git identity, signing, and authentication"
     if set -q argv[2]; or begin
             set -q argv[1]; and not contains -- "$mode" check ssh remotes help -h --help
         end
-        echo "Usage: gid [check|ssh|remotes|help|-h|--help]"
+        echo "  Usage: gid [check|ssh|remotes|help|-h|--help]"
         return 2
     end
     if contains -- "$mode" help -h --help
+        set -l help_command 'gid help, -h, --help'
         __gid_heading GID
         echo "  Git and GitHub identity diagnostics."
         echo
-        __gid_fields \
+        __gid_fields 2 (string length -- "$help_command") \
             gid "Inspect identity and configuration" \
             "gid check" "Validate identity and authentication" \
             "gid ssh" "Verify SSH authentication" \
             "gid remotes" "Inspect remote configuration" \
-            "gid help, -h, --help" "Show help"
+            "$help_command" "Show help"
         return 0
     end
     if not command -sq git
@@ -464,25 +493,28 @@ function gid --description "Inspect Git identity, signing, and authentication"
     set -l root (git rev-parse --show-toplevel)
     set -l account (git config --get gid.account | string collect)
     set -l host (git config --get gid.sshHost | string collect)
-    __gid_heading GID
     switch "$mode"
         case ssh
-            __gid_fields "SSH host" "$host" Expected "$account"
+            __gid_heading "GID · SSH"
+            __gid_fields 2 12 "SSH host" "$host" Expected "$account"
             echo
             __gid_ssh "$account" "$host"
         case remotes
+            __gid_heading "GID · Remotes"
             __gid_remotes "$mode" "$host"
             test $status -ne 1
         case check
-            __gid_fields Repository (path basename -- "$root") Account "$account"
+            __gid_heading "GID · Check"
+            __gid_fields 2 12 Repository (path basename -- "$root") Account "$account"
             __gid_check "$root" "$account" "$host"
         case ''
-            __gid_fields Root (__gid_short_path "$root") \
+            __gid_heading GID
+            __gid_fields 2 12 Root (__gid_short_path "$root") \
                 Branch (git symbolic-ref --quiet --short HEAD; or echo detached) Account "$account"
             __gid_identity
             __gid_signing info "$root"
-            __gid_heading Authentication
-            __gid_fields "SSH host" "$host"
+            __gid_section Authentication
+            __gid_fields 2 12 "SSH host" "$host"
             __gid_remotes info "$host"
             set -l remote_status $status
             __gid_origins

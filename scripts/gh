@@ -19,7 +19,7 @@ account=$(command git config --get gid.account 2>/dev/null) &&
 
 # Read only the named account's stored credential, even under inherited CI tokens.
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-GH_TOKEN=$(GH_DEBUG= GH_PROMPT_DISABLED=1 "$native" auth token --no-refresh \
+GH_TOKEN=$(GH_DEBUG='' GH_PROMPT_DISABLED=1 "$native" auth token --no-refresh \
     --hostname github.com --user="$account" </dev/null 2>/dev/null) &&
     [ -n "$GH_TOKEN" ] || fail 'No stored credential for gid.account; manage it with /usr/bin/gh auth.' "$@"
 export GH_TOKEN

@@ -1,6 +1,3 @@
 fish/functions/local
 fish/fish_variables
 yazi/flavors/
-
-# Optional local source checkouts for the binary installer
-/bin/*/

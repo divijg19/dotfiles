@@ -13,6 +13,8 @@ $ErrorActionPreference = "Stop"
 
 # 1. Installer Constants
 $GITHUB_OWNER = "divijg19"
+$RELEASE_BASE_URL = "https://github.com"
+$REPOSITORY_INDEX_URL = "https://raw.githubusercontent.com/$GITHUB_OWNER/dotfiles/repository-index/repositories.json"
 $DEFAULT_INSTALL_DIR = Join-Path $HOME ".local\bin"
 
 # 2. Architecture Detection
@@ -40,84 +42,77 @@ $ARCH = switch ($nativeArch) {
 # Public repository discovery; release resolution uses GitHub web redirects.
 function Get-PublicRepositories {
     $seen = @{}
-    $page = 1
-    do {
-        $uri = "https://api.github.com/users/$GITHUB_OWNER/repos?type=owner&sort=full_name&per_page=100&page=$page"
-        try {
-            $content = (Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 30).Content
-            if ($content -notmatch '^\s*\[') {
-                throw "Expected a JSON repository list."
-            }
-            $repositories = ConvertFrom-Json -InputObject $content
+    try {
+        $content = (Invoke-WebRequest -Uri $REPOSITORY_INDEX_URL -UseBasicParsing -TimeoutSec 30).Content
+        if ($content -notmatch '^\s*\[') {
+            throw "Expected a JSON repository list."
         }
-        catch {
-            $status = [int]$_.Exception.Response.StatusCode
-            if ($status -in 403, 429) {
-                throw "GitHub denied repository discovery or rate-limited the request (HTTP $status)."
-            }
-            throw "Could not fetch public repositories for $GITHUB_OWNER (page $page): $($_.Exception.Message)"
+        $repositories = ConvertFrom-Json -InputObject $content
+    }
+    catch {
+        throw "Could not load the public repository index at ${REPOSITORY_INDEX_URL}: $($_.Exception.Message)"
+    }
+    foreach ($repo in $repositories) {
+        $name = $repo.name
+        if ($name -isnot [string] -or $name -notmatch '\A[a-zA-Z0-9_.-]+\z' -or
+            $name -in '.', '..' -or $repo.archived -isnot [bool] -or $repo.fork -isnot [bool]) {
+            throw "Invalid repository index entry."
         }
-
-        foreach ($repo in $repositories) {
-            if ($repo.private -ne $false -or $repo.owner.login -ne $GITHUB_OWNER) {
-                continue
-            }
-            $name = $repo.name
-            if ($name -notmatch '\A[a-zA-Z0-9_.-]+\z' -or $name -in '.', '..') {
-                throw "GitHub returned an invalid repository name on page $page."
-            }
-            if ($seen.ContainsKey($name)) {
-                continue
-            }
-            $seen[$name] = $true
-            $label = $name
-            if ($repo.archived) { $label += " [archived]" }
-            if ($repo.fork) { $label += " [fork]" }
-            [pscustomobject]@{ Name = $name; Repository = "$GITHUB_OWNER/$name"; Label = $label }
-        }
-        $page += 1
-    } while (@($repositories).Count -eq 100)
+        if ($seen.ContainsKey($name)) { continue }
+        $seen[$name] = $true
+        $label = $name
+        if ($repo.archived) { $label += " [archived]" }
+        if ($repo.fork) { $label += " [fork]" }
+        [pscustomobject]@{ Name = $name; Repository = "$GITHUB_OWNER/$name"; Label = $label }
+    }
 }
 
 # 5. API-free Release Resolver
+function Get-ReleaseHeaders {
+    param([string]$url, [bool]$followRedirects, [int]$timeoutMs)
+
+    $request = [Net.HttpWebRequest]::Create($url)
+    $request.Method = "HEAD"
+    $request.AllowAutoRedirect = $followRedirects
+    $request.Timeout = $timeoutMs
+    if ($request.RequestUri.IsLoopback) { $request.Proxy = $null }
+    $response = $null
+    try {
+        try {
+            $response = $request.GetResponse()
+        }
+        catch {
+            $cause = $_.Exception.GetBaseException()
+            if ($cause -isnot [Net.WebException] -or $null -eq $cause.Response) { throw }
+            $response = $cause.Response
+        }
+        [pscustomobject]@{
+            Status = [int]$response.StatusCode
+            Location = $response.Headers["Location"]
+        }
+    }
+    finally {
+        if ($null -ne $response) { $response.Dispose() }
+    }
+}
+
 function Resolve-LatestRelease {
     param(
         [string]$repository,
         [string]$proj
     )
-    $url = "https://github.com/$repository/releases/latest"
-    $req = [System.Net.HttpWebRequest]::Create($url)
-    $req.AllowAutoRedirect = $false
-    $res = $null
     try {
-        $res = $req.GetResponse()
-        $statusCode = [int]$res.StatusCode
-        if ($statusCode -ge 300 -and $statusCode -lt 400) {
-            $loc = $res.Headers["Location"]
-            if ($loc -match '/tag/([^/?#]+)') {
-                return $Matches[1]
-            }
-            throw "Could not resolve latest release tag from redirect location for $proj."
-        }
-        throw "Unexpected status code resolving latest release for ${proj}: $statusCode"
+        $response = Get-ReleaseHeaders "$RELEASE_BASE_URL/$repository/releases/latest" $false 10000
     }
     catch {
-        if ($_.Exception.Response) {
-            $code = [int]$_.Exception.Response.StatusCode
-            if ($code -eq 404) {
-                throw "No published GitHub release for $proj."
-            }
-        }
-        if ($_.Exception.Message -match "No published GitHub release" -or $_.Exception.Message -match "Could not resolve latest release") {
-            throw $_.Exception.Message
-        }
         throw "Could not resolve latest release for ${proj}: $($_.Exception.Message)"
     }
-    finally {
-        if ($null -ne $res) {
-            $res.Dispose()
-        }
+    if ($response.Status -eq 404) { throw "No published GitHub release for $proj." }
+    if ($response.Status -in 301, 302, 303, 307, 308) {
+        if ($response.Location -match '/releases/tag/([^/?#]+)$') { return $Matches[1] }
+        throw "Could not resolve latest release tag from redirect location for $proj."
     }
+    throw "Unexpected response resolving latest release for ${proj}: HTTP $($response.Status)"
 }
 
 function Get-ReleaseAssetCandidates {
@@ -154,18 +149,22 @@ function Resolve-ReleaseAsset {
         [string]$repository,
         [string]$proj,
         [string]$tag,
-        [string]$arch
+        [string]$arch,
+        [int]$budgetMs = 20000
     )
     $candidates = Get-ReleaseAssetCandidates -proj $proj -tag $tag -arch $arch
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $probeIssue = $null
     foreach ($candidate in $candidates) {
-        $candidateUrl = "https://github.com/$repository/releases/download/$tag/$candidate"
-        $req = [System.Net.HttpWebRequest]::Create($candidateUrl)
-        $req.Method = "HEAD"
-        $req.AllowAutoRedirect = $true
-        $res = $null
+        $remaining = $budgetMs - $timer.ElapsedMilliseconds
+        if ($remaining -le 0) {
+            $probeIssue = "time limit exceeded"
+            break
+        }
+        $candidateUrl = "$RELEASE_BASE_URL/$repository/releases/download/$tag/$candidate"
         try {
-            $res = $req.GetResponse()
-            if ([int]$res.StatusCode -eq 200) {
+            $response = Get-ReleaseHeaders $candidateUrl $true ([Math]::Min(4000, $remaining))
+            if ($response.Status -eq 200) {
                 $kind = if ($candidate -match '\.zip$') { "Archive" } else { "Direct" }
                 return [pscustomobject]@{
                     Tag       = $tag
@@ -174,20 +173,39 @@ function Resolve-ReleaseAsset {
                     Kind      = $kind
                 }
             }
+            if ($response.Status -notin 404, 410) { $probeIssue = "HTTP $($response.Status)" }
         }
         catch {
-            # Probe next candidate
-        }
-        finally {
-            if ($null -ne $res) {
-                $res.Dispose()
-            }
+            $probeIssue = $_.Exception.GetBaseException().Message
         }
     }
+    if ($probeIssue) { throw "Could not verify Windows release assets for ${proj}: $probeIssue" }
     throw "No compatible Windows asset found for $proj."
 }
 
 # 6. Binary Installation
+function Publish-Binary {
+    param([string]$source, [string]$destination)
+
+    $item = Get-Item -LiteralPath $source -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer -or $item.Length -eq 0) {
+        throw "Expected a non-empty executable at '$source'."
+    }
+    $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($destination)
+    $pending = Join-Path (Split-Path -Parent $destination) ".dotfiles-$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::Copy($item.FullName, $pending)
+        if ([IO.File]::Exists($destination)) {
+            [IO.File]::Replace($pending, $destination, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($pending, $destination)
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Install-DirectBinary {
     param(
         [string]$assetUrl,
@@ -201,7 +219,7 @@ function Install-DirectBinary {
             throw "Downloaded binary for $proj is empty or missing."
         }
         $destPath = Join-Path $targetDir "$proj.exe"
-        Copy-Item -Path $tempFile -Destination $destPath -Force
+        Publish-Binary -source $tempFile -destination $destPath
         Write-Host "Successfully installed $proj to $destPath" -ForegroundColor Green
     }
     finally {
@@ -235,7 +253,7 @@ function Install-ArchiveAsset {
         }
 
         $destPath = Join-Path $targetDir "$proj.exe"
-        Copy-Item -Path $foundExe.FullName -Destination $destPath -Force
+        Publish-Binary -source $foundExe.FullName -destination $destPath
         Write-Host "Successfully installed $proj to $destPath" -ForegroundColor Green
     }
     finally {
@@ -277,7 +295,7 @@ function Invoke-Fallback {
     Write-Host ""
     Write-Host "Could not fetch a pre-compiled binary for $proj."
     Write-Host "Choose a fallback method:"
-    Write-Host "  1) go build (build from local submodule or a shallow on-the-fly clone)"
+    Write-Host "  1) go build (shallow-clone source and compile)"
     Write-Host "  2) go install (remote Go module proxy installation)"
     Write-Host "  3) Custom URL (provide a direct download link)"
     Write-Host "  4) Skip this project"
@@ -330,29 +348,16 @@ function Invoke-FallbackGoBuild {
         }
     }
 
-    $srcDir = $null
-    $tempDir = $null
+    $tempDir = Join-Path ([IO.Path]::GetTempPath()) "dotfiles-$([guid]::NewGuid())"
+    $srcDir = Join-Path $tempDir "source"
     try {
-        $localSub = if ($PSScriptRoot) { Join-Path $PSScriptRoot "bin\$proj" } else { $null }
-        if ($localSub -and (Test-Path (Join-Path $localSub "go.mod"))) {
-            $srcDir = $localSub
-            Write-Host "Using local submodule for $proj."
-        } else {
-            $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([System.Guid]::NewGuid().ToString())
-            New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-            if (-not $repoUrl) {
-                $repoUrl = "https://github.com/$GITHUB_OWNER/$proj.git"
-            }
-            Write-Host "Cloning repository for $proj from $repoUrl..."
-            & git clone --depth 1 $repoUrl $tempDir
-            if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $tempDir "go.mod"))) {
-                Write-Host "Failed to clone repository for $proj."
-                return [pscustomobject]@{
-                    Status  = "Failed"
-                    Message = "Failed to clone repository for $proj."
-                }
-            }
-            $srcDir = $tempDir
+        if (-not (Test-CommandExists "git")) { throw "Git is required to fetch source." }
+        New-Item -ItemType Directory -Path $tempDir | Out-Null
+        Write-Host "Cloning repository for $proj from $repoUrl..."
+        & git clone --depth 1 -- $repoUrl $srcDir | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Failed to clone repository for $proj." }
+        if (-not (Test-Path -LiteralPath (Join-Path $srcDir "go.mod") -PathType Leaf)) {
+            throw "Source for $proj has no go.mod."
         }
 
         $buildTarget = "."
@@ -374,18 +379,25 @@ function Invoke-FallbackGoBuild {
         New-Item -ItemType Directory -Force -Path $projInstallDir | Out-Null
 
         $outPath = Join-Path $projInstallDir "$proj.exe"
+        $staged = Join-Path $tempDir "$proj.exe"
         Write-Host "Building $proj locally from $buildTarget..."
 
         Push-Location $srcDir
         try {
-            & go build -o $outPath $buildTarget
+            if ($buildTarget.StartsWith("-")) { throw "Enter a Go package path, not a flag." }
+            $packages = @(& go list -f '{{.Name}}' $buildTarget)
+            if ($LASTEXITCODE -ne 0 -or $packages.Count -ne 1 -or $packages[0] -cne "main") {
+                throw "Go target '$buildTarget' must resolve to one main package."
+            }
+            & go build -o $staged $buildTarget | Out-Host
             $buildRc = $LASTEXITCODE
         }
         finally {
             Pop-Location
         }
 
-        if ($buildRc -eq 0 -and (Test-Path $outPath)) {
+        if ($buildRc -eq 0) {
+            Publish-Binary -source $staged -destination $outPath
             Write-Host "Successfully built and installed $proj to $outPath"
             return [pscustomobject]@{
                 Status  = "Installed"
@@ -437,6 +449,7 @@ function Invoke-FallbackGoInstall {
     $modPath = $modPath.Trim()
 
     $oldGOBIN = $env:GOBIN
+    $buildDir = Join-Path ([IO.Path]::GetTempPath()) "dotfiles-$([guid]::NewGuid())"
     $projInstallDir = $targetDir
     try {
         $dirInput = Read-Host "Override install path for $proj? [Default: $targetDir]"
@@ -445,12 +458,16 @@ function Invoke-FallbackGoInstall {
         }
         New-Item -ItemType Directory -Force -Path $projInstallDir | Out-Null
 
-        $env:GOBIN = $projInstallDir
+        New-Item -ItemType Directory -Path $buildDir | Out-Null
+        $env:GOBIN = $buildDir
         Write-Host "Running go install for $modPath..."
-        & go install $modPath
+        & go install $modPath | Out-Host
         $installRc = $LASTEXITCODE
         $destPath = Join-Path $projInstallDir "$proj.exe"
-        if ($installRc -eq 0 -and (Test-Path $destPath)) {
+        if ($installRc -eq 0) {
+            $executables = @(Get-ChildItem -LiteralPath $buildDir -File -Filter '*.exe')
+            if ($executables.Count -ne 1) { throw "go install did not produce exactly one executable." }
+            Publish-Binary -source $executables[0].FullName -destination $destPath
             Write-Host "Successfully installed $proj via go install to $projInstallDir"
             return [pscustomobject]@{
                 Status  = "Installed"
@@ -472,6 +489,7 @@ function Invoke-FallbackGoInstall {
     }
     finally {
         $env:GOBIN = $oldGOBIN
+        Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -503,7 +521,7 @@ function Invoke-FallbackCustomUrl {
             }
         }
         $destPath = Join-Path $targetDir "$proj.exe"
-        Copy-Item -Path $tempFile -Destination $destPath -Force
+        Publish-Binary -source $tempFile -destination $destPath
         Write-Host "Successfully downloaded and installed $proj to $destPath"
         return [pscustomobject]@{
             Status  = "Installed"
@@ -597,7 +615,12 @@ try {
         catch {
             $note = $_.Exception.Message
             Write-Host "  ! $note"
-            $fallbackResult = Invoke-Fallback -proj $projectName -repoUrl "https://github.com/$repository.git" -targetDir $targetDir
+            try {
+                $fallbackResult = Invoke-Fallback -proj $projectName -repoUrl "https://github.com/$repository.git" -targetDir $targetDir
+            }
+            catch {
+                $fallbackResult = [pscustomobject]@{ Status = "Failed"; Message = $_.Exception.Message }
+            }
             $outcome = $fallbackResult.Status
             $note = "$note; Fallback: $($fallbackResult.Message)"
         }
@@ -643,7 +666,7 @@ try {
     if ($notes.Count -gt 0) {
         Write-Host "Notes:"
         foreach ($key in $notes.Keys) {
-            Write-Host "  $key — $($notes[$key])"
+            Write-Host "  ${key}: $($notes[$key])"
         }
         Write-Host ""
     }

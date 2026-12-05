@@ -1,0 +1,108 @@
+name: Validate dotfiles
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Check the published raw index and installer entry points
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Lint Bash, Fish, and workflows
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fish jq shellcheck
+          bash -n bootstrap.sh
+          bash -n install.sh
+          shellcheck bootstrap.sh install.sh scripts/gh .github/checks/publish-index.sh
+          for file in fish/config.fish fish/{conf.d,functions,completions}/*.fish; do
+            fish -n "$file"
+          done
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Smoke-test bootstrap and installer
+        run: python3 .github/checks/installer.py
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check stock Bash prerequisite and test with Homebrew Bash
+        run: |
+          if /bin/bash install.sh > "$RUNNER_TEMP/stock-bash.log" 2>&1; then
+            echo "Expected stock Bash to reject the installer." >&2
+            exit 1
+          fi
+          grep -F 'requires Bash 4 or newer' "$RUNNER_TEMP/stock-bash.log"
+          brew list --versions bash >/dev/null || brew install bash
+          command -v jq >/dev/null || brew install jq
+          PATH="$(brew --prefix bash)/bin:$PATH" python3 .github/checks/installer.py
+
+  windows:
+    name: Windows (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Test Windows PowerShell 5.1
+        if: matrix.shell == 'powershell'
+        shell: powershell
+        run: ./.github/checks/installer.ps1
+      - name: Test PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./.github/checks/installer.ps1
+
+  published:
+    if: github.event_name == 'workflow_dispatch' && inputs.live
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check public entry points without executing them
+        run: |
+          set -euo pipefail
+          raw=https://raw.githubusercontent.com/divijg19/dotfiles
+          for entry in bootstrap.sh install.sh install.ps1; do
+            curl -fsSL --retry 2 --max-time 30 "$raw/main/$entry" -o "$RUNNER_TEMP/$entry"
+            test -s "$RUNNER_TEMP/$entry"
+          done
+          bash -n "$RUNNER_TEMP/bootstrap.sh"
+          bash -n "$RUNNER_TEMP/install.sh"
+          curl -fsSL --retry 2 --max-time 30 "$raw/repository-index/repositories.json" |
+            jq -ef .github/checks/repository-index.jq >/dev/null
+      - name: Parse the published PowerShell installer
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $env:RUNNER_TEMP 'install.ps1'), [ref]$null, [ref]$errors)
+          if ($errors) { throw ($errors | Out-String) }
