@@ -166,9 +166,12 @@ done
 if [[ $DRY_RUN == 0 ]]; then
   printf 'Core configs deployed from %s.\n' "$DOTFILES"
   missing=()
-  for tool in fish nvim atuin starship tmux yazi zed fzf zoxide bat fd rg eza; do
+  for tool in fish atuin starship tmux yazi zed fzf zoxide bat fd rg eza; do
     command -v "$tool" >/dev/null || missing+=("$tool")
   done
+  if ! command -v nvim >/dev/null && ! command -v vim >/dev/null && ! command -v vi >/dev/null; then
+    missing+=('nvim/vim/vi')
+  fi
   if ((${#missing[@]})); then
     printf 'Install missing tools as needed with your system package manager: %s\n' "${missing[*]}"
   fi

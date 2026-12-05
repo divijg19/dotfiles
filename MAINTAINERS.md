@@ -6,6 +6,8 @@ The Linux bootstrap deploys to `${XDG_CONFIG_HOME:-$HOME/.config}`. The piped co
 
 Install system packages separately with `dnf` on Fedora or `pacman` on Arch/CachyOS. Use NixOS or Home Manager configuration on NixOS. VSCode, Ghostty, Foot, Hyprland, Waybar, and Wofi are excluded from bootstrap; personal Git and GitHub CLI setup is manual.
 
+Fish, Git, and the Hyprland editor shortcut prefer Neovim, then Vim, then vi. Fish preserves an existing `EDITOR` or `VISUAL` preference. Git's `core.editor` takes precedence over both; override it with `GIT_EDITOR` or set `core.editor` in `~/.gitconfig-local`.
+
 ## Binary installers
 
 Use Tab in the Bash picker to select multiple repositories. PowerShell uses a checklist. Both installers try releases first, then offer fallbacks. Source builds shallow-clone the selected repository; Bash supports Go and Cargo, and PowerShell supports Go. The default destination is `~/.local/bin`. Fish adds it to `PATH` when present; configure it separately for other shells or agents.

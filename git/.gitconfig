@@ -18,7 +18,7 @@
 [commit]
   gpgsign = true
 [core]
-  editor = nvim
+  editor = "/bin/sh -c 'for editor in nvim vim vi; do if command -v \"$editor\" >/dev/null 2>&1; then exec \"$editor\" \"$@\"; fi; done; echo \"git: install nvim, vim, or vi to edit files.\" >&2; exit 127' git-editor"
 [filter "lfs"]
   clean = git-lfs clean -- %f
   smudge = git-lfs smudge -- %f
