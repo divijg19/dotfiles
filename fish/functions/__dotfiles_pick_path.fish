@@ -16,11 +16,6 @@ function __dotfiles_pick_path
     end
 
     command $finder $argv | command fzf --no-multi --query="$(string join ' ' -- $argv)"
-    set -l picker_status $status
-    switch $picker_status
-        case 0 1 130
-            return 0
-        case '*'
-            return $picker_status
-    end
+    set -l codes $pipestatus
+    __dotfiles_picker_status "$caller" $codes[2] "$finder" $codes[1]
 end

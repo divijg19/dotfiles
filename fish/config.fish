@@ -1,5 +1,3 @@
-fish_add_path --path "$HOME/.local/bin"
-
 if status is-interactive
     command -sq starship; and starship init fish | source
     command -sq atuin; and atuin init fish --disable-up-arrow | source
@@ -9,7 +7,11 @@ if status is-interactive
         functions -e __lazy_init
 
         command -sq zoxide; and zoxide init fish | source
-        command -sq fzf; and fzf --fish | FZF_CTRL_R_COMMAND= source
+        if command -q fzf
+            if set -l integration "$(command fzf --fish 2>/dev/null)"
+                printf '%s\n' "$integration" | FZF_CTRL_R_COMMAND= source
+            end
+        end
     end
 end
 
@@ -20,7 +22,3 @@ set -gx LESS -R
 for file in "$__fish_config_dir"/functions/local/*.fish
     test -f "$file"; and source "$file"
 end
-
-# bun
-set --export BUN_INSTALL "$HOME/.bun"
-fish_add_path --path "$BUN_INSTALL/bin"

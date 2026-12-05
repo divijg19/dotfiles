@@ -39,6 +39,8 @@ jobs:
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
       - name: Smoke-test bootstrap and installer
         run: python3 .github/checks/installer.py
+      - name: Check Fish startup and pickers
+        run: python3 .github/checks/fish.py
 
   macos:
     runs-on: macos-latest

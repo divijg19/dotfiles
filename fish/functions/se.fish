@@ -6,23 +6,31 @@ function se
         end
     end
 
-    set -l match (command rg --line-number --no-heading --color=never "" |
-        command fzf --no-multi)
-    set -l picker_status $status
-    switch $picker_status
-        case 1 130
-            return 0
-        case 0
-        case '*'
-            return $picker_status
-    end
+    # rg terminates each filename with NUL. Escape it before placing it in a
+    # tab-separated picker row so punctuation in paths cannot shift the fields.
+    set -l match (
+        command rg --null --with-filename --line-number --no-heading --color=never "" . |
+            while read -lz file; and read -l row
+                set -l fields (string split -m 1 : -- "$row")
+                printf '%s\t%s\t%s\n' "$fields[1]" (string escape -- "$file") "$fields[2]"
+            end | command fzf --no-multi
+        set -l codes $pipestatus
+        # No matches is a successful search for this purpose.
+        if test $codes[1] -eq 1
+            set codes[1] 0
+        end
+        __dotfiles_picker_status se $codes[3] rg $codes[1]
+    )
+    or return $status
 
     if test -n "$match"
-        set -l parts (string match -rg '^(.+?):([0-9]+):' -- "$match")
-        if test (count $parts) -ne 2
+        set -l parts (string split -m 2 \t -- "$match")
+        if test (count $parts) -ne 3; or not string match -qr '^[0-9]+$' -- "$parts[1]"
             echo 'se: could not read the selected filename and line number.' >&2
             return 1
         end
-        v "+$parts[2]" -- "$parts[1]"
+        set -l file "$(string unescape -- "$parts[2]")"
+        or return 1
+        v "+$parts[1]" -- "$file"
     end
 end
