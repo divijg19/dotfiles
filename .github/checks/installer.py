@@ -42,7 +42,10 @@ def bootstrap(home, env):
     for app in ("atuin", "fish", "tmux", "yazi", "zed"):
         (config / app).rename(home / app)
         (config / app).symlink_to(ROOT / app, target_is_directory=True)
-    assert "Would back up" not in run("1")
+    preview = run("1")
+    assert "Would back up" not in preview
+    assert all(f"Would keep {config / app} -> {ROOT / app}" in preview
+               for app in ("atuin", "fish", "tmux", "yazi", "zed"))
     run()
     for app in ("atuin", "fish", "tmux", "yazi", "zed"):
         assert (config / app).is_symlink() and (config / app).resolve() == ROOT / app

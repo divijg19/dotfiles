@@ -6,6 +6,8 @@ The Linux bootstrap deploys to `${XDG_CONFIG_HOME:-$HOME/.config}`. The piped co
 
 Install system packages separately with `dnf` on Fedora or `pacman` on Arch/CachyOS. Use NixOS or Home Manager configuration on NixOS. VSCode, Ghostty, Foot, Hyprland, Waybar, and Wofi are excluded from bootstrap; personal Git and GitHub CLI setup is manual.
 
+After deploying Yazi's config, run `ya pkg install` to fetch the configured theme flavor. For SSH signature verification, set `gpg.ssh.allowedSignersFile` in `~/.gitconfig-local` to the path of your own allowed-signers file.
+
 Fish, Git, and the Hyprland editor shortcut prefer Neovim, then Vim, then vi. Fish preserves an existing `EDITOR` or `VISUAL` preference. Git's `core.editor` takes precedence over both; override it with `GIT_EDITOR` or set `core.editor` in `~/.gitconfig-local`.
 
 ## Binary installers

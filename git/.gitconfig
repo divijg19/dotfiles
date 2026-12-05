@@ -29,8 +29,5 @@
   account = divijg19
   sshHost = github-divijg19
 
-[gpg "ssh"]
-  allowedSignersFile = /home/kamikuma/.ssh/allowed_signers
-
 [include]
   path = ~/.gitconfig-local

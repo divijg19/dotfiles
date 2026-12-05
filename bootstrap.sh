@@ -98,8 +98,8 @@ else
   fi
 fi
 
-# Fish and the other file-based configs need real directories so app state
-# and existing private files never get written through a checkout symlink.
+# Fresh deployments use real directories for file-based configs, keeping app
+# state out of the checkout. Existing links to the checkout are kept below.
 declare -A planned_dirs=()
 place() {
   local dest="$1" source="${2:-}" saved="" backup_dir
@@ -154,6 +154,9 @@ for dir in fish fish/completions fish/conf.d fish/functions atuin tmux yazi zed;
   if [[ $dir == "$app" && -L "$CONFIG_HOME/$dir" &&
         $(realpath -e -- "$CONFIG_HOME/$dir") == "$DOTFILES/$dir" ]]; then
     preserved_dirs[$app]=1
+    if [[ $DRY_RUN == 1 ]]; then
+      printf 'Would keep %s -> %s\n' "$CONFIG_HOME/$dir" "$DOTFILES/$dir"
+    fi
     continue
   fi
   place "$CONFIG_HOME/$dir"
