@@ -1,1 +1,2 @@
 tmux/tmux.conf linguist-generated=true
+hypr/*.conf linguist-vendored=true
