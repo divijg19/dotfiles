@@ -27,4 +27,4 @@ irm https://raw.githubusercontent.com/divijg19/dotfiles/main/install.ps1 | iex
 ```
 *<sub>View [install.ps1](install.ps1) to inspect.</sub>*
 
-[Setup options, macOS invocation, and maintainer checks](MAINTAINERS.md)
+[Usage and configuration](USAGE.md) · [Maintainer checks and publishing](MAINTAINERS.md)
