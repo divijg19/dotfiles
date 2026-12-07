@@ -37,6 +37,7 @@ def bootstrap(home, env):
     assert not (config / "fish").is_symlink()
     assert (config / "fish/config.fish").resolve() == ROOT / "fish/config.fish"
     assert (config / "tmux/tmux.conf").resolve() == ROOT / "tmux/tmux.conf"
+    assert (config / "sh/gn.sh").resolve() == ROOT / "sh/gn.sh"
     assert "Linked " not in run() and not list(config.glob("*.backup.*"))
 
     for app in ("atuin", "fish", "tmux", "yazi", "zed"):

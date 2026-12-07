@@ -44,7 +44,7 @@ collect_sources() {
 
   SOURCE_DIRS=(nvim)
   SOURCE_FILES=(atuin/config.toml starship/starship.toml tmux/tmux.conf
-    yazi/package.toml yazi/theme.toml zed/keymap.json zed/settings.json)
+    sh/gn.sh yazi/package.toml yazi/theme.toml zed/keymap.json zed/settings.json)
 
   # Only deploy tracked Fish files. Private functions and Fish state stay local.
   tracked="$(git -C "$root" ls-files -- fish/config.fish \
@@ -148,7 +148,7 @@ if [[ $DRY_RUN == 0 ]]; then
 fi
 declare -A preserved_dirs=()
 
-for dir in fish fish/completions fish/conf.d fish/functions atuin tmux yazi zed; do
+for dir in fish fish/completions fish/conf.d fish/functions atuin sh tmux yazi zed; do
   app=${dir%%/*}
   [[ ! ${preserved_dirs[$app]:-} ]] || continue
   if [[ $dir == "$app" && -L "$CONFIG_HOME/$dir" &&
