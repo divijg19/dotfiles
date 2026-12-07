@@ -37,6 +37,13 @@ jobs:
             fish -n "$file"
           done
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+      - name: Lint Hypr Lua configs
+        run: |
+          sudo apt-get install -y -qq lua5.4
+          find hypr -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+          npm install -g @johnnymorganz/stylua-bin
+          stylua --check hypr
+          lua5.4 hypr/generate.lua --check
       - name: Smoke-test bootstrap and installer
         run: python3 .github/checks/installer.py
       - name: Check Fish startup and pickers
