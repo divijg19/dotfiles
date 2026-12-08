@@ -48,12 +48,24 @@ jobs:
         run: python3 .github/checks/installer.py
       - name: Check Fish startup and pickers
         run: python3 .github/checks/fish.py
+      - name: Lint Neovim Lua configs
+        run: |
+          find nvim -name '*.lua' -print0 | xargs -0 -n1 luac5.4 -p
+          stylua --check nvim
       - name: Check tmux status and naming
         run: |
           lua5.4 tmux/generate.lua --check
           luac5.4 -p tmux/*.lua
           lua5.4 .github/checks/tmux_profiles.lua
           python3 .github/checks/tmux.py
+      - name: Check Neovim config
+        run: |
+          curl -fsSL -o /tmp/nvim.tar.gz \
+            "https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-linux-x86_64.tar.gz"
+          tar -C /tmp -xzf /tmp/nvim.tar.gz
+          /tmp/nvim-linux-x86_64/bin/nvim --headless -u NONE --cmd 'set rtp+=nvim' \
+            +"lua local ok, err = pcall(dofile, 'nvim/tests/headless.lua'); if not ok then io.stderr:write(tostring(err) .. '\n'); os.exit(1) end" \
+            +qa!
 
   macos:
     runs-on: macos-latest

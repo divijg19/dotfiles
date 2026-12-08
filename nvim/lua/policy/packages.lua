@@ -22,6 +22,8 @@ M.external = {
   "cmakelint",
   "markdownlint-cli2",
   "markdown-toc",
+  -- LazyVim's Rust extra would otherwise pull the DAP adapter from Mason.
+  "codelldb",
 }
 
 return M

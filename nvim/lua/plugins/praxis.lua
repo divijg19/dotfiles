@@ -1,4 +1,4 @@
-local dir = vim.fn.expand("~/Desktop/divijg19/Praxis/nvim")
+local dir = vim.env.PRAXIS_DIR or vim.fn.expand("~/Desktop/divijg19/Praxis/nvim")
 
 return {
   {
