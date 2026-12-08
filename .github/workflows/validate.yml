@@ -29,7 +29,7 @@ jobs:
       - name: Lint Bash, Fish, and workflows
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq fish jq shellcheck
+          sudo apt-get install -y -qq fish jq shellcheck tmux
           bash -n bootstrap.sh
           bash -n install.sh
           shellcheck bootstrap.sh install.sh scripts/gh .github/checks/publish-index.sh
@@ -48,6 +48,12 @@ jobs:
         run: python3 .github/checks/installer.py
       - name: Check Fish startup and pickers
         run: python3 .github/checks/fish.py
+      - name: Check tmux status and naming
+        run: |
+          lua5.4 tmux/generate.lua --check
+          luac5.4 -p tmux/*.lua
+          lua5.4 .github/checks/tmux_profiles.lua
+          python3 .github/checks/tmux.py
 
   macos:
     runs-on: macos-latest
