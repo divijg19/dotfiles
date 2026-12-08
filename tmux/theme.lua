@@ -1,6 +1,5 @@
 -- Tokyo Night Moon: https://github.com/folke/tokyonight.nvim/blob/main/lua/tokyonight/colors/moon.lua
 return {
-  canvas = "#222436",         -- bg
   foundation = "#1e2030",     -- bg_dark
   recessed = "#191b29",       -- bg_dark1
   elevated = "#2f334d",       -- bg_highlight

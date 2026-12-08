@@ -19,7 +19,11 @@ end
 local path = directory .. "tmux.conf"
 local config = require("init")(set, quote)
 
-if arg[1] == "--check" and #arg == 1 then
+if arg[1] == "--help" or arg[1] == "-h" then
+  io.write("Usage: lua tmux/generate.lua [--check]\n\n"
+    .. "Write tmux.conf from the Lua sources; --check verifies it is up to date.\n")
+  os.exit(0)
+elseif arg[1] == "--check" and #arg == 1 then
   local file = io.open(path, "rb")
   if file then
     local current = assert(file:read("*a"))
