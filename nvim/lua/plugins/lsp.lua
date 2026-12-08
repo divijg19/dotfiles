@@ -4,16 +4,6 @@ return {
     opts = {
       codelens = { enabled = false },
       servers = {
-        ["*"] = {
-          keys = {
-            { "<leader>cr", false },
-            { "<leader>cR", false },
-            { "<leader>co", false },
-            { "<leader>cc", false },
-            { "<leader>cC", false },
-            { "<leader>cA", false },
-          },
-        },
         lua_ls = {
           settings = {
             Lua = {
@@ -22,6 +12,22 @@ return {
               },
               diagnostics = {
                 globals = { "love" },
+              },
+            },
+          },
+        },
+        -- Keep the LSP quiet: hints are available through <leader>uh.
+        gopls = {
+          settings = {
+            gopls = {
+              hints = {
+                assignVariableTypes = false,
+                compositeLiteralFields = false,
+                compositeLiteralTypes = false,
+                constantValues = false,
+                functionTypeParameters = false,
+                parameterNames = false,
+                rangeVariableTypes = false,
               },
             },
           },

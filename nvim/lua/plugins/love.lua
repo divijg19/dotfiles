@@ -11,7 +11,7 @@ return {
     ft = "lua",
     opts = {
       library = {
-        { path = "love2d/love", words = { "love" } },
+        { path = "love2d/library", words = { "love" } },
       },
     },
   },

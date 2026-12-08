@@ -1,292 +1,81 @@
+-- Custom keymaps. The `c` namespace stays owned by the LSP: custom keys use
+-- only free slots there. The full map is documented in nvim/KEYMAPS.md.
+
 local keymap = vim.keymap.set
+local runner = require("util.runner")
+local languages = require("config.languages")
 
--- ================================
--- 🧠 STATE
--- ================================
-local last_output = {
-  lines = nil,
-  mode = nil, -- "term" | "job"
-}
-local main_buf = nil
-
--- ================================
--- 📋 CONTEXT
--- ================================
-local function ctx()
-  return {
-    file = vim.fn.expand("%:p"),
-    filetype = vim.bo.filetype,
-    cwd = vim.fn.expand("%:p:h"),
-    pid = vim.uv.os_getpid(),
-  }
+local function language_name(filetype)
+  return languages.labels[filetype] or (filetype ~= "" and filetype or "buffer")
 end
 
--- ================================
--- 🗂️ LANGUAGE ADAPTERS
--- ================================
-local languages = {}
-
-languages.c = {
-  run = function(c)
-    local outfile = "/tmp/nvim_run_" .. c.pid
-    return {
-      phases = {
-        { argv = { "gcc", c.file, "-o", outfile } },
-        { argv = { outfile } },
-      },
-    }
-  end,
-  build = function(c)
-    local outfile = c.file:match("^(.+)%.[^.]*$") or c.file
-    return {
-      phases = {
-        { argv = { "gcc", c.file, "-o", outfile } },
-      },
-    }
-  end,
-}
-
-languages.go = {
-  run = function(c)
-    return {
-      phases = {
-        { argv = { "go", "run", c.file } },
-      },
-    }
-  end,
-  build = function(c)
-    return {
-      phases = {
-        { argv = { "go", "build" } },
-      },
-    }
-  end,
-  test = function(c)
-    return {
-      phases = {
-        { argv = { "go", "test", "./..." } },
-      },
-    }
-  end,
-}
-
-languages.lua = {
-  run = function(c)
-    return {
-      phases = {
-        { argv = { "lua", c.file } },
-      },
-    }
-  end,
-}
-
--- ================================
--- 🏃 INTERACTIVE EXECUTOR
--- ================================
----@param action { phases: { argv: string[] }[] }
----@param opts? { cwd?: string }
----@param callback? fun(success: boolean, code?: integer)
-local function execute(action, opts, callback)
-  opts = opts or {}
-  local cwd = opts.cwd or vim.uv.cwd()
-
-  vim.cmd("botright 12split")
-  local term_buf = vim.api.nvim_get_current_buf()
-
-  local phases = action.phases
-  local phase_idx = 1
-
-  local function next_phase()
-    if phase_idx > #phases then
-      if callback then
-        vim.schedule(function()
-          callback(true)
-        end)
-      end
-      return
-    end
-
-    local phase = phases[phase_idx]
-    phase_idx = phase_idx + 1
-
-    vim.fn.jobstart(phase.argv, {
-      term = true,
-      cwd = cwd,
-      on_exit = function(_, code)
-        vim.schedule(function()
-          if code == 0 then
-            vim.bo[term_buf].modified = false
-            next_phase()
-          else
-            if callback then
-              callback(false, code)
-            end
-          end
-        end)
-      end,
-    })
+-- Adapters may ask for the Git root, the file's directory, or an absolute path.
+local function resolve_cwd(want, c)
+  if want == "root" then
+    return c.root
+  elseif want == nil or want == "file" then
+    return c.dir
   end
-
-  next_phase()
-
-  vim.keymap.set("t", "<Esc>", [[<C-\><C-n>:close<CR>]], { buf = term_buf })
-  vim.keymap.set("t", "q", [[<C-\><C-n>:close<CR>]], { buf = term_buf })
-  vim.cmd("startinsert")
+  return want
 end
 
--- ================================
--- 🪟 EPHEMERAL OUTPUT SPLIT
--- ================================
-local function open_output_buf(lines)
-  local cwd = vim.fn.expand("%:p:h")
-
-  vim.cmd("botright 12split")
-  vim.cmd("lcd " .. vim.fn.fnameescape(cwd))
-
-  local buf = vim.api.nvim_get_current_buf()
-  -- prepare content
-  local content = vim.deepcopy(lines or {})
-  if #content == 0 then
-    table.insert(content, "[No output]")
+local function act(kind)
+  local c = runner.context()
+  if c.file == "" then
+    vim.notify("Save the buffer first", vim.log.levels.WARN)
+    return
   end
 
-  table.insert(content, "")
-  table.insert(content, "↵ Press any key to continue...")
-
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, content)
-
-  -- buffer config
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].swapfile = false
-  vim.bo[buf].modifiable = false
-
-  local function close()
-    if vim.api.nvim_buf_is_valid(buf) then
-      vim.api.nvim_buf_delete(buf, { force = true })
-    end
+  local language = languages[c.filetype]
+  local action = language and language[kind] and language[kind](c)
+  if not action then
+    vim.notify("No " .. kind .. " configured for " .. language_name(c.filetype), vim.log.levels.WARN)
+    return
   end
 
-  -- 🔥 true “any key” feel (without blocking)
-  vim.keymap.set("n", "<Esc>", close, { buf = buf, nowait = true })
-  vim.keymap.set("n", "q", close, { buf = buf, nowait = true })
-  vim.keymap.set("n", "<CR>", close, { buf = buf, nowait = true })
-  vim.keymap.set("n", "<Space>", close, { buf = buf, nowait = true })
+  if vim.bo.modified then
+    vim.cmd("write")
+  end
 
-  -- optional: auto-focus top
-  vim.cmd("normal! gg")
-
-  return buf
+  local cwd = resolve_cwd(action.cwd, c)
+  local label = language_name(c.filetype) .. " " .. kind
+  if kind == "run" or kind == "debug" then
+    runner.terminal(action, { cwd = cwd, label = label })
+  else
+    runner.job(action.phases, label, cwd)
+  end
 end
 
--- ================================
--- ⚡ ASYNC RUNNER
--- ================================
-local function run_job(cmd, label)
-  local function on_exit(obj)
-    local lines = {}
-    local function add(text)
-      if text and text ~= "" then
-        for line in text:gmatch("[^\n]+") do
-          table.insert(lines, line)
-        end
-      end
-    end
-    add(obj.stdout)
-    add(obj.stderr)
-
-    last_output = {
-      lines = (#lines > 0) and lines or { "[No output]" },
-      mode = "job",
-    }
-
-    if obj.code == 0 then
-      vim.notify("✅ " .. label .. " succeeded", vim.log.levels.INFO)
-      if #lines > 0 then
-        open_output_buf(lines)
-      end
-    else
-      vim.notify("❌ " .. label .. " failed (code " .. obj.code .. ")", vim.log.levels.ERROR)
-      open_output_buf(lines)
-    end
-  end
-
-  vim.notify("▶ " .. label, vim.log.levels.INFO)
-  vim.system(cmd, { text = true }, on_exit)
-end
-
--- ================================
--- 🔑 KEYMAPS
--- ================================
-
--- ⚡ Run
 keymap("n", "<leader>cx", function()
-  vim.cmd("write")
-  local c = ctx()
-  local lang = languages[c.filetype]
-  local action = lang and lang.run and lang.run(c)
-
-  if action then
-    last_output = { lines = nil, mode = "term" }
-    vim.notify("▶ Run (" .. c.filetype .. ")", vim.log.levels.INFO)
-    execute(action, { cwd = c.cwd }, function(success, code)
-      if success then
-        vim.notify("✔ Run finished", vim.log.levels.INFO)
-      else
-        vim.notify("❌ Run failed (code " .. code .. ")", vim.log.levels.ERROR)
-      end
-    end)
-    return
-  end
-
-  vim.notify("Unsupported filetype", vim.log.levels.WARN)
-end, { desc = "Run (Terminal)" })
-
--- 🧱 Compile
-keymap("n", "<leader>cc", function()
-  vim.cmd("write")
-  local c = ctx()
-  local lang = languages[c.filetype]
-  local action = lang and lang.build and lang.build(c)
-
-  if action then
-    run_job(action.phases[1].argv, "Build (" .. c.filetype .. ")")
-    return
-  end
-
-  vim.notify("Unsupported filetype", vim.log.levels.WARN)
-end, { desc = "Compile" })
-
--- 🔁 Recall
-keymap("n", "<leader>cr", function()
-  if not last_output.lines then
-    vim.notify("No previous output", vim.log.levels.WARN)
-    return
-  end
-
-  vim.notify("↺ Recall", vim.log.levels.INFO)
-  open_output_buf(last_output.lines)
-end, { desc = "Recall" })
-
--- 🧪 Tests
+  act("run")
+end, { desc = "Run" })
+keymap("n", "<leader>cb", function()
+  act("build")
+end, { desc = "Build" })
 keymap("n", "<leader>ct", function()
-  local c = ctx()
-  local lang = languages[c.filetype]
-  local action = lang and lang.test and lang.test(c)
-
-  if action then
-    run_job(action.phases[1].argv, "Test (" .. c.filetype .. ")")
-    return
+  act("test")
+end, { desc = "Test (Project)" })
+keymap("n", "<leader>cD", function()
+  act("debug")
+end, { desc = "Debug (terminal)" })
+keymap("n", "<leader>cX", runner.stop, { desc = "Stop" })
+keymap("n", "<leader>cO", runner.recall, { desc = "Recall Output" })
+keymap("n", "<leader>cL", function()
+  if vim.bo.filetype == "go" then
+    require("lint").try_lint({ "golangcilint" })
+  else
+    require("lint").try_lint()
   end
+end, { desc = "Lint" })
 
-  vim.notify("No tests configured", vim.log.levels.INFO)
-end, { desc = "Tests" })
+-- Project-level run: detects the target, falls back to a menu (see project.lua).
+keymap("n", "<leader>r", function()
+  require("config.project").smart()
+end, { desc = "Run Project" })
 
--- ================================
--- 🖥️ MAIN TERMINAL (singleton, clean)
--- ================================
+-- Main terminal: one reusable split rooted at the current file.
+local main_buf
 keymap({ "n", "t" }, "<C-/>", function()
-  -- If terminal exists → close & wipe
   if main_buf and vim.api.nvim_buf_is_valid(main_buf) then
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_buf(win) == main_buf then
@@ -298,44 +87,27 @@ keymap({ "n", "t" }, "<C-/>", function()
     end
   end
 
-  -- Resolve cwd from current file
   local cwd = vim.fn.expand("%:p:h")
-
-  -- Create fresh terminal
+  if cwd == "" then
+    cwd = vim.fn.getcwd()
+  end
   vim.cmd("botright 12split")
-
-  -- Set window-local cwd BEFORE terminal
   vim.cmd("lcd " .. vim.fn.fnameescape(cwd))
   vim.cmd("terminal")
-
   main_buf = vim.api.nvim_get_current_buf()
-
-  -- Enter terminal mode immediately
   vim.cmd("startinsert")
 end, { desc = "Main Terminal" })
 
--- ================================
--- 🚀 EXTERNAL TERMINAL
--- ================================
+-- External terminal in the current file's directory: Ghostty or Foot.
 keymap("n", "<C-`>", function()
-  local cwd = vim.fn.expand("%:p:h")
-  vim.fn.jobstart({ "ghostty" }, { cwd = cwd, detach = true })
-end, { desc = "Ghostty (cwd)" })
-
--- ================================
--- 🔧 LINT
--- ================================
-keymap("n", "<leader>cl", function()
-  if vim.bo.filetype == "go" then
-    require("lint").try_lint({ "golangcilint" })
-  else
-    require("lint").try_lint()
+  local terminal = vim.fn.executable("ghostty") == 1 and "ghostty" or vim.fn.executable("foot") == 1 and "foot"
+  if not terminal then
+    vim.notify("ghostty or foot is required", vim.log.levels.WARN)
+    return
   end
-end, { desc = "Lint" })
-
--- 📋 Show line diagnostics (makes diagnostics discoverable)
-keymap("n", "<leader>cd", function() vim.diagnostic.open_float() end, { desc = "Line Diagnostics" })
-
--- 📦 Mason Management
--- <leader>cm is provided by LazyVim natively. Removed local override.
-
+  local cwd = vim.fn.expand("%:p:h")
+  if cwd == "" then
+    cwd = vim.fn.getcwd()
+  end
+  vim.fn.jobstart({ terminal }, { cwd = cwd, detach = true })
+end, { desc = "External Terminal (cwd)" })
