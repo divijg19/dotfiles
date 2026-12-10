@@ -90,11 +90,20 @@ local function compiled(compiler)
       }
     end,
     build = function(c)
-      return project_build(marker_root(c, { "Makefile", "CMakeLists.txt" }))
-        or {
-          phases = { { argv = { compiler, c.file, "-o", vim.fn.tempname() } } },
-          cwd = "file",
-        }
+      local project = project_build(marker_root(c, { "Makefile", "CMakeLists.txt" }))
+      if project then
+        return project
+      end
+      -- Single-file builds produce a usable artifact next to the source and
+      -- print its path, instead of discarding a temporary binary.
+      local binary = c.file:match("^(.+)%.[^.]*$") or (c.file .. ".out")
+      return {
+        phases = {
+          { argv = { compiler, c.file, "-o", binary } },
+          { argv = { "sh", "-c", [[printf 'Binary: %s\n' "$1"]], "binary", binary } },
+        },
+        cwd = "file",
+      }
     end,
     debug = function(c)
       local binary = vim.fn.tempname()

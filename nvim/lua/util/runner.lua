@@ -99,7 +99,7 @@ local function open_output(lines, cwd)
     content = { "[No output]" }
   end
   content[#content + 1] = ""
-  content[#content + 1] = "↵ Press any key to continue..."
+  content[#content + 1] = "↵ q / Esc / Enter to close"
 
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, content)
   vim.bo[buf].buftype = "nofile"
@@ -247,6 +247,12 @@ function M.terminal(action, opts)
     end
   end
 
+  local function bind_close()
+    if vim.api.nvim_buf_is_valid(term_buf) then
+      vim.keymap.set("n", "q", "<cmd>close<cr>", { buf = term_buf, desc = "Close runner terminal" })
+    end
+  end
+
   local function next_phase()
     if stopped then
       return
@@ -254,6 +260,7 @@ function M.terminal(action, opts)
     if phase_idx > #phases then
       release()
       notify("✓ " .. label .. " finished")
+      bind_close()
       return
     end
 
@@ -264,6 +271,7 @@ function M.terminal(action, opts)
     if vim.fn.executable(command) == 0 then
       release()
       notify("✗ " .. label .. ": missing executable " .. command, vim.log.levels.ERROR)
+      bind_close()
       return
     end
 
@@ -283,6 +291,7 @@ function M.terminal(action, opts)
           else
             release()
             notify("✗ " .. label .. " failed (" .. tostring(code) .. ")", vim.log.levels.ERROR)
+            bind_close()
           end
         end)
       end,
@@ -290,9 +299,6 @@ function M.terminal(action, opts)
   end
 
   next_phase()
-
-  vim.keymap.set("t", "<Esc>", [[<C-\><C-n>:close<CR>]], { buf = term_buf })
-  vim.keymap.set("t", "q", [[<C-\><C-n>:close<CR>]], { buf = term_buf })
   vim.cmd("startinsert")
 end
 
