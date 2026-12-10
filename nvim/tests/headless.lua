@@ -196,4 +196,43 @@ end, 20)
 vim.wait(300)
 expect(table.concat(vim.fn.readfile(log), ","), "one", "phases did not stop")
 
+-- Toggling the main terminal clears a hidden buffer instead of orphaning it.
+local function terminals()
+  return vim.tbl_filter(function(buf)
+    return vim.bo[buf].buftype == "terminal"
+  end, vim.api.nvim_list_bufs())
+end
+local known = {}
+for _, buf in ipairs(terminals()) do
+  known[buf] = true
+end
+local terminal_map = vim.fn.maparg("<C-/>", "n", false, true)
+terminal_map.callback()
+local hidden
+vim.wait(1000, function()
+  for _, buf in ipairs(terminals()) do
+    if not known[buf] then
+      hidden = buf
+      return true
+    end
+  end
+  return false
+end, 50)
+assert(hidden, "main terminal was not created")
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+  if vim.api.nvim_win_get_buf(win) == hidden then
+    vim.api.nvim_win_close(win, true)
+  end
+end
+terminal_map.callback()
+vim.wait(1000, function()
+  return not vim.api.nvim_buf_is_valid(hidden)
+end, 50)
+expect(vim.api.nvim_buf_is_valid(hidden), false, "hidden terminal orphaned")
+for _, win in ipairs(vim.api.nvim_list_wins()) do
+  if vim.bo[vim.api.nvim_win_get_buf(win)].buftype == "terminal" then
+    vim.api.nvim_win_close(win, true)
+  end
+end
+
 print("nvim headless checks passed.")

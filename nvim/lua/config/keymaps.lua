@@ -85,6 +85,9 @@ keymap({ "n", "t" }, "<C-/>", function()
         return
       end
     end
+    -- Hidden terminal from a closed window: drop it and its job.
+    vim.api.nvim_buf_delete(main_buf, { force = true })
+    main_buf = nil
   end
 
   local cwd = vim.fn.expand("%:p:h")
