@@ -8,7 +8,6 @@ return {
       -- via <leader>cl rather than automatic during editing.
       linters_by_ft = {
         go = {},
-        nix = {},
       },
     },
   },
