@@ -13,11 +13,7 @@ local function paint(fg, bg, text, emphasis)
   return "#[" .. moon.style(fg, bg, emphasis):gsub(",", "#,") .. "]" .. text
 end
 
-local glyphs = {
-  nerd = { workspace = "◆", start = "", finish = "", active = "›", dot = "·", trim = "…", light = "\u{F09DE}" },
-  unicode = { workspace = "◆", active = "›", dot = "·", trim = "…", light = "•" },
-  ascii = { workspace = "@", active = ">", dot = "/", trim = "~", light = "o" },
-}
+local glyphs = require("glyphs")
 
 return function(set, profile)
   local glyph = assert(glyphs[profile], "glyph profile must be nerd, unicode or ascii")
@@ -57,23 +53,39 @@ return function(set, profile)
   -- exit code as green success, red failure or yellow interruption.
   -- Interactive apps stay open indefinitely; hide the light rather than
   -- showing a running dot (or a stale result from the previous command).
-  local ignored = "#{m/r:" .. require("processes").ignored .. ",#{pane_current_command}}"
-  local interactive = "#{!:" .. ignored .. "}"
-  local function light(bg)
-    -- The finished state reads the acknowledged marker: inactive windows keep
-    -- it until visited, the active window clears it on entry.
+  local quiet = require("processes").quiet()
+  local wide_code = "#{e|>=:#{?#{client_width},#{client_width},999},80}"
+  local function running_dot(bg)
+    return when("#{e|>=:#{pane_command_duration},1}", paint(moon.focus, bg, " " .. glyph.light))
+      .. when("#{e|>=:#{pane_command_duration},10}", paint(moon.muted, bg, " #{pane_command_duration}s"))
+  end
+  local function live_lights(bg, success)
+    -- One dot per pane: running (blue, with timer), or its last result. The
+    -- P: loop gives each pane its own user options and state. The active
+    -- window omits successful results, so only actionable dots remain.
     local status = "#{@moonline-exit}"
     -- Keep the numeric code only when the client has room; unknown width
     -- (headless servers, tests) counts as roomy.
-    local code = when("#{e|>=:#{?#{client_width},#{client_width},999},80}", status)
-    local running = paint(moon.focus, bg, " " .. glyph.light)
-      .. when("#{e|>=:#{pane_command_duration},10}", paint(moon.muted, bg, " #{pane_command_duration}s"))
-    local finished = when("#{==:" .. status .. ",0}", paint(moon.success, bg, " " .. glyph.light),
+    local code = when(wide_code, status)
+    local finished = when("#{==:" .. status .. ",0}", success and paint(moon.success, bg, " " .. glyph.light) or "",
       when("#{e|>=:" .. status .. ",128}", paint(moon.attention, bg, " " .. glyph.light .. code),
         paint(moon.error, bg, " " .. glyph.light .. code)))
     -- tmux tests "0" as false, so success compares the string explicitly.
-    return when(ignored, "",
-      when("pane_command_running", running, when("#{!=:" .. status .. ",}", finished)))
+    return "#{P:" .. when(quiet, "",
+      when("pane_command_running", running_dot(bg), when("#{!=:" .. status .. ",}", finished))) .. "}"
+  end
+  local function running_lights(bg)
+    return "#{P:" .. when(quiet, "", when("pane_command_running", running_dot(bg))) .. "}"
+  end
+  local function badges(bg, success)
+    -- Prefer the window cache (ordered by pane index) for finished results,
+    -- then append live running dots. Fall back to the full live loop when the
+    -- cache is unavailable or invalidated.
+    local cached = success and "#{@moonline-badges}" or "#{@moonline-badges-active}"
+    local short = success and "#{@moonline-badges-short}" or "#{@moonline-badges-active-short}"
+    return when("@moonline-badges-ready",
+      when(wide_code, cached, short) .. running_lights(bg),
+      live_lights(bg, success))
   end
   local function alerts(bg)
     -- A bell asks for attention; a mark is independent.
@@ -83,18 +95,14 @@ return function(set, profile)
   local idle = paint(moon.muted, moon.foundation, pad)
     .. when("window_last_flag", paint(moon.muted, moon.foundation, index, "underscore"),
       paint(moon.muted, moon.foundation, index))
-    .. paint(moon.muted, moon.foundation, " " .. window) .. light(moon.foundation)
-    .. alerts(moon.foundation)
+    .. paint(moon.muted, moon.foundation, " " .. window)
+    .. badges(moon.foundation, true) .. alerts(moon.foundation)
   local selected = glyph.start and when(roomy, "", glyph.active) or glyph.active
-  -- The current window shows the running timer only; dots are for the list,
-  -- and the same ignored processes suppress the timer here.
-  local timer = when(interactive,
-    when("pane_command_running",
-      when("#{e|>=:#{pane_command_duration},10}", paint(moon.muted, moon.elevated, " #{pane_command_duration}s"))))
   local active = shaped(moon.elevated,
     paint(moon.focus, moon.elevated, pad .. selected .. index, "bold")
-    .. paint(moon.text, moon.elevated, " " .. window, "bold") .. timer
-    .. alerts(moon.elevated) .. paint(moon.text, moon.elevated, pad))
+    .. paint(moon.text, moon.elevated, " " .. window, "bold")
+    .. badges(moon.elevated, false) .. alerts(moon.elevated)
+    .. paint(moon.text, moon.elevated, pad))
 
   -- Reserve the prefix cell(s) on both sides of the toggle. The anchor,
   -- scroll offset, and mouse ranges stay put even when the list overflows.
@@ -140,12 +148,19 @@ return function(set, profile)
     -- tmux versions lack these hooks; -q keeps the load silent there.
     set("-gq", "pane-command-started[50]", "refresh-client -S"),
     set("-gq", "pane-command-finished[50]", "refresh-client -S"),
-    -- Keep a result for inactive windows until they are visited, then clear it.
-    set("-gq", "pane-command-finished[60]",
-      [[if-shell -F '#{!:#{window_active}}' 'set -wF @moonline-exit "#{pane_command_status}"']]),
-    set("-gq", "session-window-changed[60]", "set -wu @moonline-exit"),
-    -- A client hook has no stable window context; the current window is the
-    -- newly active one, so clear it without a nested -t target.
-    set("-gq", "client-session-changed[60]", "set -wu @moonline-exit"),
+    -- Keep the result until real input acknowledges it: a new command, a mode,
+    -- a mouse press, or send-keys. Plain typing cannot be observed by tmux.
+    -- Markers live per pane; the id lets a delayed clear verify its target.
+    set(
+      "-gq",
+      "pane-command-finished[60]",
+      "if-shell -F '#{&&:#{window_active},#{==:#{pane_command_status},0}}' "
+        .. "'set -pu @moonline-exit ; set -pu @moonline-exit-id' "
+        .. "'set -pF @moonline-exit \"#{pane_command_status}\" ; "
+        .. "set -pF @moonline-exit-id \"#{pane_command_end_time}:#{pane_id}\"'"
+    ),
+    set("-gq", "pane-command-started[60]", "set -pu @moonline-exit ; set -pu @moonline-exit-id"),
+    set("-gq", "pane-mode-changed[60]", "set -pu @moonline-exit ; set -pu @moonline-exit-id"),
+    set("-gq", "after-send-keys[60]", "set -pu @moonline-exit ; set -pu @moonline-exit-id"),
   }, "\n")
 end

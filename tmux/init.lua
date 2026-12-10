@@ -1,7 +1,8 @@
 local ui = require("ui")
 local bindings = require("bindings")
 local status = require("status")
-local naming = require("naming")
+local refresh = require("refresh")
+local badges = require("badges")
 
 local preferences = {
   glyphs = "nerd", -- "unicode" or "ascii" for terminals without Powerline caps
@@ -33,7 +34,8 @@ set -g renumber-windows on
 set -g repeat-time 1000
 set -g allow-rename off
 set -g mode-keys vi]],
-    naming(set, quote),
+    refresh(set, quote),
+    badges(set, quote, preferences.glyphs),
     status(set, preferences.glyphs),
     ui(set, preferences.panes),
     bindings .. "\n",
