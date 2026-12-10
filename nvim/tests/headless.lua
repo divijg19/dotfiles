@@ -20,6 +20,16 @@ end
 local languages = require("config.languages")
 expect(languages.c.run({ file = "/tmp/x.c" }).phases[1].argv[1], "gcc", "C run")
 expect(languages.cpp.build({ file = "/tmp/x.cpp", root = "/tmp" }).phases[1].argv[1], "g++", "C++ build")
+local build_root = fixture({})
+local built = languages.c.build({ file = build_root .. "/src/sample.c", root = build_root })
+expect(built.phases[1].argv[4], build_root .. "/src/sample", "C build binary")
+expect(built.phases[2].argv[1], "sh", "C build notice")
+local project_root = fixture({ ["Makefile"] = { "all:", "\ttrue" } })
+expect(
+  languages.c.build({ file = project_root .. "/src/x.c", root = project_root }).phases[1].argv[1],
+  "make",
+  "C project build"
+)
 expect(languages.rust.test({ file = "/tmp/x.rs", root = "/tmp" }).cwd, "/tmp", "Rust test cwd")
 expect(languages.go.test({ file = "/tmp/x.go", root = "/tmp" }).phases[1].argv[3], "./...", "Go test")
 expect(languages.fish.run({ file = "/tmp/x.fish" }).phases[1].argv[1], "fish", "Fish run")
