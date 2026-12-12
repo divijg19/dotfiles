@@ -5,6 +5,7 @@ local M = {}
 local last_output = { lines = nil, cwd = nil }
 local output_win
 local term_win
+-- One runner at a time; starting another confirms before replacing it.
 local active -- { label, stop }
 
 function M.context()
@@ -79,6 +80,7 @@ local function close_terminal()
 end
 
 local function open_output(lines, cwd)
+  -- One reused split: a new output closes the previous one instead of stacking.
   close_output()
 
   local ok = pcall(vim.cmd, "botright 12split")
@@ -247,6 +249,7 @@ function M.terminal(action, opts)
     end
   end
 
+  -- Bind close keys only after the job exits so running programs keep q/Esc.
   local function bind_close()
     if vim.api.nvim_buf_is_valid(term_buf) then
       vim.keymap.set("n", "q", "<cmd>close<cr>", { buf = term_buf, desc = "Close runner terminal" })
