@@ -6,3 +6,4 @@ abbr -a gt git tag
 abbr -a gpu git pull
 abbr -a gp git push
 abbr -a gpf 'git push --force-with-lease'
+abbr -a lg lazygit
