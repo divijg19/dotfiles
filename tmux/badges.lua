@@ -1,5 +1,7 @@
 -- Cache finished-result dots per window, ordered by pane index. The cache is
 -- advisory: status.lua falls back to the live pane loop when it is not ready.
+-- Its generation is window-scoped and re-checked before every write, so a
+-- superseded rebuild can never mark stale content ready.
 
 return function(set, quote, profile)
   local moon = require("theme")
@@ -13,6 +15,7 @@ all_wide=
 all_short=
 fail_wide=
 fail_short=
+# sort -n is the ordering guarantee the P: loop cannot give.
 for entry in $(tmux list-panes -t "$pane" -F '##{pane_index}:##{pane_id}:##{@moonline-exit}' | sort -n); do
   status=${entry#*:*:}
   [ -n "$status" ] || continue
@@ -44,6 +47,8 @@ exit 0
 
   local visited = [[
 pane=#{pane_id}
+# Success is acknowledged by sight; failures still need input. Bump the
+# generation first so an in-flight rebuild cannot resurrect the old dots.
 tmux set-option -wF -t "$pane" @moonline-cache-gen "#{e|+:#{@moonline-cache-gen},1}"
 tmux list-panes -t "$pane" -F '##{pane_id} ##{@moonline-exit}' | while read -r id status; do
   [ "$status" = 0 ] || continue

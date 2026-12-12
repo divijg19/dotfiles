@@ -12,6 +12,7 @@ local preferences = {
   },
 }
 
+-- Assembles the generated tmux.conf from the modules above.
 return function(set, quote)
   return table.concat({
     [[# Generated from the Lua sources in tmux/. Regenerate with: lua tmux/generate.lua]],
