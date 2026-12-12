@@ -2,6 +2,8 @@ local directory = arg[0]:match("^(.*[/])") or "./"
 package.path = directory .. "?.lua;" .. package.path
 
 local function quote(value)
+  -- Quote one tmux argument: control characters become octal escapes, and
+  -- backslash, quote, dollar and a leading tilde are escaped.
   local escaped = value:gsub('[%c\\"$]', function(char)
     assert(char ~= "\0", "tmux arguments cannot contain NUL")
     if char:match("%c") then

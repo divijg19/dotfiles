@@ -51,7 +51,9 @@ Results are stored per pane in `@moonline-exit` and aggregated into the
 window label, one dot per pane. `@moonline-exit-id` records the producing pane
 and end time for future delayed clears; nothing consumes it yet.
 Finished dots are cached per window in pane-index order
-(`@moonline-badges*`), with the live pane loop as fallback. Failures survive
+(`@moonline-badges*`), with the live pane loop as fallback. Running dots come
+from that live loop and are appended after the sorted results, so they are not
+index-ordered; with one running pane this is invisible. Failures survive
 visits and clear on real input: Enter, the next command, a mode change, a
 mouse press in the pane or on its label, or `send-keys`. Success also clears
 for every pane when its window is activated, since seeing it is enough.
@@ -85,6 +87,10 @@ Per window: `@moonline-badges`, `@moonline-badges-short`,
   also redraw the status line.
 - Finished-result badges rebuild on command start/finish, mode changes and
   send-keys, and are invalidated on layout changes or acknowledgment.
+
+Notes: `@moonline-exit-id` is reserved for a future delayed clear; nothing
+consumes it yet. Monitor hooks (`set-hook -B`) are not used: they did not fire
+reliably on tmux 3.8/3.8a in testing.
 
 ## Compatibility
 

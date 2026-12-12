@@ -144,13 +144,15 @@ return function(set, profile)
     set("-g", "monitor-activity", "off"),
     set("-g", "activity-action", "none"),
     set("-g", "status-interval", "1"),
+    -- Hook index map: [50] redraw, [60] result acknowledgment, [65] sight
+    -- acknowledgment, [70] name/foreground refresh, [80] badge cache.
     -- Redraw the status line as soon as a command starts or finishes. Older
     -- tmux versions lack these hooks; -q keeps the load silent there.
     set("-gq", "pane-command-started[50]", "refresh-client -S"),
     set("-gq", "pane-command-finished[50]", "refresh-client -S"),
     -- Keep the result until real input acknowledges it: a new command, a mode,
     -- a mouse press, or send-keys. Plain typing cannot be observed by tmux.
-    -- Markers live per pane; the id lets a delayed clear verify its target.
+    -- Markers live per pane; the id is reserved for a future delayed clear.
     set(
       "-gq",
       "pane-command-finished[60]",

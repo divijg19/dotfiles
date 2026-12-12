@@ -23,6 +23,7 @@ return function(set, quote)
   local interesting = "#{||:#{m/r:" .. processes.launchers .. "," .. app .. "},"
     .. "#{&&:#{pane_command_running},#{m/r:" .. processes.shells .. "," .. app .. "}}}"
   local want_repo = "#{&&:#{automatic-rename},#{!=:" .. path .. ",#{@moonline-repo-path}},#{!:" .. processes.static_app() .. "}}"
+  -- One hook serves both parts; the script decides which part still has work.
   local need = "#{||:" .. want_repo .. "," .. interesting .. "}"
 
   local lookup = [[
@@ -31,6 +32,7 @@ active=#{pane_active}
 repo_gen=#{@moonline-repo-gen}
 fg_gen=#{@moonline-fg-gen}
 key=#{pane_current_command}:#{pane_command_running}
+# Sentinel-prefixed fields keep empty values from collapsing in `set --`.
 state=$(tmux display-message -p -t "$pane" 'r#{@moonline-repo-gen} f#{@moonline-fg-gen} k#{@moonline-fg-key} t#{@moonline-fg-time}') || exit 0
 set -- $state
 saved_repo=${1#r}
@@ -41,6 +43,7 @@ repo_ok=0
 [ "$saved_repo" = "$repo_gen" ] && repo_ok=1
 fg_ok=0
 [ "$saved_fg" = "$fg_gen" ] && fg_ok=1
+# A part writes only if no newer request superseded it.
 if [ "$repo_ok" = 0 ] && [ "$fg_ok" = 0 ]; then exit 0; fi
 changed=0
 if [ "$repo_ok" = 1 ]; then
@@ -56,6 +59,7 @@ if [ "$repo_ok" = 1 ]; then
 fi
 if [ "$fg_ok" = 1 ]; then
   now=$(date +%s)
+  # Repo work is never throttled; repeated foreground walks are once a second.
   if [ "$saved_key" != "$key" ] || [ "$saved_time" != "$now" ]; then
     tmux set-option -pq -t "$pane" @moonline-fg-key "$key" ';' set-option -pq -t "$pane" @moonline-fg-time "$now"
     best=

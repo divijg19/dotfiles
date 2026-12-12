@@ -1,9 +1,13 @@
 -- Process classes for window labels and the status light.
+--
+-- interactive: owns the screen; no running dot, project name stays.
+-- launchers:   its children matter more than the app (yazi, opencode, tmux).
+-- shells:      a waiting shell is not a task; the resolver decides idleness.
 local M = {}
 
 local interactive = { "nvim", "vim", "vi", "lazygit", "htop", "btop", "top", "less", "more", "man" }
 local launchers = { "yazi", "opencode", "tmux" }
-local shells = { "fish", "bash", "zsh", "sh", "dash", "ksh", "nu", "ssh", "sudo", "su", "docker", "podman", "nix-shell", "nix" }
+local shells = { "fish", "bash", "zsh", "sh", "dash", "ksh", "nu", "ssh", "sudo", "su", "docker", "podman" }
 
 local function pattern(names)
   return "^(" .. table.concat(names, "|") .. ")$"
@@ -12,9 +16,8 @@ end
 M.interactive = pattern(interactive)
 M.launchers = pattern(launchers)
 M.shells = pattern(shells)
+-- Glob alternation for the resolver's shell `case`.
 M.shell_glob = table.concat(shells, "|")
-
--- Glob alternation for the foreground resolver's shell `case`.
 local targets = {}
 for _, list in ipairs({ interactive, launchers, shells }) do
   for _, name in ipairs(list) do
@@ -40,6 +43,8 @@ function M.static_app()
 end
 
 --- Format that is true when the pane should stay quiet (no dot, no timer).
+--- Reads the resolved app and the resolver's idle-shell flag; tmux treats "0"
+--- as false, so the flag is compared explicitly.
 function M.quiet()
   local app = M.app()
   return "#{||:#{m/r:" .. M.interactive .. "," .. app .. "},"
