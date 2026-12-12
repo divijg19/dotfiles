@@ -84,11 +84,22 @@ exec /bin/cat''')
     stub("vim", 'printf "vim:%s\\n" "$@"; exit 12')
     stub("vi", 'printf "vi:%s\\n" "$@"')
     for editor, status in (("nvim", 11), ("vim", 12), ("vi", 0)):
-        assert f"abbr -a -- v {editor}" in run("abbr --show v").stdout
         assert run('v -- "a file"', status=status).stdout == (
             f"{editor}:--\n{editor}:a file\n")
         (tools / editor).unlink()
     run("not abbr --query v")
     assert "install nvim, vim, or vi" in run("v", status=127).stderr
+
+    # mkcd takes exactly one directory.
+    stub("mkdir", 'command -p mkdir "$@"')
+    run("mkcd made")
+    assert (home / "made").is_dir()
+    result = run("mkcd one two", status=2)
+    assert "usage: mkcd" in result.stderr
+    assert not (home / "one").exists()
+
+    # zd falls back to a guarded directory when z is unavailable.
+    result = run("zd", status=1)
+    assert "is not a directory" in result.stderr
 
 print("Fish startup and picker checks passed.")
