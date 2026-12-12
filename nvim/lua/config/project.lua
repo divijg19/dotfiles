@@ -94,6 +94,7 @@ local function cmake_binaries(root)
 end
 
 --- Targets for the current buffer, best first.
+--- Detection order is priority order: the first target is what <leader>r runs.
 function M.detect()
   local targets = {}
 

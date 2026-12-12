@@ -1,5 +1,6 @@
 -- Language adapters for the <leader>c run/build/test/debug keys.
--- Each action returns command phases plus the cwd it prefers ("root" or "file").
+-- Each action returns command phases plus `cwd`: "root" (Git root), "file"
+-- (the buffer's directory), or an absolute path from a module marker.
 
 local M = {}
 
@@ -33,6 +34,8 @@ local function cargo_name(root)
   end
 end
 
+-- Rust roots follow the nearest Cargo.toml; binaries come from cargo metadata
+-- so workspace members and non-crate-named targets resolve correctly.
 local function marker_root(c, markers)
   return vim.fs.root(c.file, markers) or c.root
 end
@@ -77,6 +80,7 @@ local function project_build(root)
 end
 
 local function compiled(compiler)
+  -- C and C++ share project detection; only the compiler differs.
   return {
     run = function(c)
       local binary = vim.fn.tempname()

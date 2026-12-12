@@ -20,6 +20,8 @@ local function resolve_cwd(want, c)
 end
 
 local function act(kind)
+  -- One dispatch for run/build/test/debug: resolve the adapter, then only
+  -- write the buffer if there is something to execute.
   local c = runner.context()
   if c.file == "" then
     vim.notify("Save the buffer first", vim.log.levels.WARN)
