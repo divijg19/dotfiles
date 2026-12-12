@@ -60,7 +60,8 @@ acknowledge.
 
 A window renamed by hand keeps its name: the refresh job leaves
 `automatic-rename off` alone and restores the local option state after its
-own renames. `<prefix> R` hands naming back to tmux.
+own renames. `<prefix> ,` recasts the existing window-rename command into 
+a multiple choice menu for renaming options.
 
 Unknown client width counts as compact for layout, but as wide for the numeric
 exit code, so headless checks still see the code.
