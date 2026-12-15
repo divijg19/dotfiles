@@ -3,10 +3,10 @@ bind r source-file -F "#{?XDG_CONFIG_HOME,#{XDG_CONFIG_HOME},#{HOME}/.config}/tm
 
 # Window name menu: the first item flips between naming by hand and by tmux.
 bind , display-menu -T "Window #{window_index}: #{window_name}#{?automatic-rename, · auto, · manual}" -x W -y W \
-  "#{?automatic-rename,Rename…,Reset to automatic}" n { if-shell -F '#{automatic-rename}' { command-prompt -I "#W" { rename-window -- "%%" } } { rename-window "#{E:automatic-rename-format}" ; set-window-option automatic-rename on } } \
+  "#{?automatic-rename,Rename…,Reset to automatic}" n { if-shell -F '#{automatic-rename}' { command-prompt { rename-window -- "%%" } } { rename-window "#{E:automatic-rename-format}" ; set-window-option automatic-rename on } } \
   "Clear name" c { rename-window "" } \
   "" \
-  "Rename session…" s { command-prompt -I "#S" { rename-session -- "%%" } }
+  "Rename session…" s { command-prompt { rename-session -- "%%" } }
 
 # Status clicks select in place. The default switch-client redraws the whole
 # client on every click, even when the window is already current.

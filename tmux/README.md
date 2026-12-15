@@ -42,7 +42,7 @@ Every window carries a light after its name:
 
 - blue while a command runs (after 1s; elapsed seconds after 10s),
 - green on success, red on failure, yellow on signal exits (`>= 128`),
-- the numeric exit code only when the client is at least 80 columns.
+- the numeric exit code for failures only, when the client is at least 80 columns.
 
 Successful results in the current window are not stored (the list keeps them
 for background windows), so only actionable dots remain where you work.
