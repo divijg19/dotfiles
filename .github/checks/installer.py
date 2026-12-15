@@ -200,8 +200,9 @@ else:
 
     assert os.waitstatus_to_exitcode(status) == 0, output.decode(errors="replace")
     assert b"Installed: 1" in output, output.decode(errors="replace")
-    assert (target / "Pulse").read_bytes() == payload
-    assert os.access(target / "Pulse", os.X_OK)
+    assert (target / "pulse").read_bytes() == payload
+    assert os.access(target / "pulse", os.X_OK)
+    assert (target / "pulse").stat().st_mode & 0o777 == 0o755
     assert not list(target.glob(".dotfiles-install.*"))
 
 
