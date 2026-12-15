@@ -23,7 +23,9 @@ for entry in $(tmux list-panes -t "$pane" -F '##{pane_index}:##{pane_id}:##{@moo
     0) style="fg=@SUCCESS@" ;;
     *) if [ "$status" -ge 128 ]; then style="fg=@ATTENTION@"; else style="fg=@ERROR@"; fi ;;
   esac
-  all_wide="$all_wide #[${style}]@GLYPH@${status}"
+  code=
+  [ "$status" = 0 ] || code=$status
+  all_wide="$all_wide #[${style}]@GLYPH@${code}"
   all_short="$all_short #[${style}]@GLYPH@"
   if [ "$status" != 0 ]; then
     fail_wide="$fail_wide #[${style}]@GLYPH@${status}"
