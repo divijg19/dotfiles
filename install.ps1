@@ -184,6 +184,15 @@ function Resolve-ReleaseAsset {
 }
 
 # 6. Binary Installation
+# Repository names are not always valid CLI invocation names. Pulse ships the
+# lowercase `pulse` executable, so install it under that name.
+function Get-BinaryName {
+    param([string]$Project)
+    switch ($Project) {
+        "Pulse" { "pulse" }
+        default { $Project }
+    }
+}
 function Publish-Binary {
     param([string]$source, [string]$destination)
 
@@ -218,7 +227,7 @@ function Install-DirectBinary {
         if (-not (Test-Path $tempFile) -or (Get-Item $tempFile).Length -eq 0) {
             throw "Downloaded binary for $proj is empty or missing."
         }
-        $destPath = Join-Path $targetDir "$proj.exe"
+        $destPath = Join-Path $targetDir "$(Get-BinaryName $proj).exe"
         Publish-Binary -source $tempFile -destination $destPath
         Write-Host "Successfully installed $proj to $destPath" -ForegroundColor Green
     }
@@ -245,14 +254,14 @@ function Install-ArchiveAsset {
         New-Item -ItemType Directory -Force -Path $tempExtractDir | Out-Null
         Expand-Archive -Path $tempZip -DestinationPath $tempExtractDir -Force
 
-        $exeName = "$proj.exe"
+        $exeName = "$(Get-BinaryName $proj).exe"
         $foundExe = Get-ChildItem -Path $tempExtractDir -Recurse -File | Where-Object { $_.Name -ieq $exeName } | Select-Object -First 1
 
         if (-not $foundExe) {
             throw "Archive for $proj did not contain an executable named '$exeName'."
         }
 
-        $destPath = Join-Path $targetDir "$proj.exe"
+        $destPath = Join-Path $targetDir "$exeName"
         Publish-Binary -source $foundExe.FullName -destination $destPath
         Write-Host "Successfully installed $proj to $destPath" -ForegroundColor Green
     }
@@ -378,8 +387,9 @@ function Invoke-FallbackGoBuild {
         $projInstallDir = if ($dirInput) { $dirInput.Trim() } else { $targetDir }
         New-Item -ItemType Directory -Force -Path $projInstallDir | Out-Null
 
-        $outPath = Join-Path $projInstallDir "$proj.exe"
-        $staged = Join-Path $tempDir "$proj.exe"
+        $binaryName = Get-BinaryName $proj
+        $outPath = Join-Path $projInstallDir "$binaryName.exe"
+        $staged = Join-Path $tempDir "$binaryName.exe"
         Write-Host "Building $proj locally from $buildTarget..."
 
         Push-Location $srcDir
@@ -463,7 +473,7 @@ function Invoke-FallbackGoInstall {
         Write-Host "Running go install for $modPath..."
         & go install $modPath | Out-Host
         $installRc = $LASTEXITCODE
-        $destPath = Join-Path $projInstallDir "$proj.exe"
+        $destPath = Join-Path $projInstallDir "$(Get-BinaryName $proj).exe"
         if ($installRc -eq 0) {
             $executables = @(Get-ChildItem -LiteralPath $buildDir -File -Filter '*.exe')
             if ($executables.Count -ne 1) { throw "go install did not produce exactly one executable." }
@@ -520,7 +530,7 @@ function Invoke-FallbackCustomUrl {
                 Message = "Downloaded binary from custom URL is empty or missing."
             }
         }
-        $destPath = Join-Path $targetDir "$proj.exe"
+        $destPath = Join-Path $targetDir "$(Get-BinaryName $proj).exe"
         Publish-Binary -source $tempFile -destination $destPath
         Write-Host "Successfully downloaded and installed $proj to $destPath"
         return [pscustomobject]@{

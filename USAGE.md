@@ -16,7 +16,7 @@ Fish receives the `gn` directory-changing shim directly. POSIX sh users can sour
 
 ## Binary installers
 
-Use Tab in the Bash picker to select multiple repositories. PowerShell uses a checklist. Both installers try releases first, then offer fallbacks. Source builds shallow-clone the selected repository; Bash supports Go and Cargo, and PowerShell supports Go. The default destination is `~/.local/bin`. Fish adds it to `PATH` when present; configure it separately for other shells or agents.
+Use Tab in the Bash picker to select multiple repositories. PowerShell uses a checklist. Both installers try releases first, then offer fallbacks. Source builds shallow-clone the selected repository; Bash supports Go and Cargo, and PowerShell supports Go. The default destination is `~/.local/bin`. Executables are installed under their CLI name: the Pulse repository installs as `pulse`, for example. Fish adds it to `PATH` when present; configure it separately for other shells or agents.
 
 On macOS, install `bash`, `jq`, and `fzf` with Homebrew. If `bash` still resolves to the system copy, invoke Homebrew Bash explicitly:
 

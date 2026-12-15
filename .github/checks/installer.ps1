@@ -96,7 +96,7 @@ finally {
 $temp = Join-Path ([IO.Path]::GetTempPath()) "dotfiles-check-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $temp | Out-Null
 try {
-    $destination = Join-Path $temp 'Pulse.exe'
+    $destination = Join-Path $temp 'pulse.exe'
     $zipSource = Join-Path $temp 'zip-source'
     New-Item -ItemType Directory -Path $zipSource | Out-Null
     Set-Content -LiteralPath (Join-Path $zipSource 'pulse.exe') -Value 'archive payload'

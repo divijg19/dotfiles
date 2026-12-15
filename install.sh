@@ -10,6 +10,14 @@ fi
 DEFAULT_INSTALL_DIR="${HOME}/.local/bin"
 GITHUB_OWNER="divijg19"
 REPOSITORY_INDEX_URL="https://raw.githubusercontent.com/$GITHUB_OWNER/dotfiles/repository-index/repositories.json"
+# Repository names are not always valid CLI invocation names. Pulse ships the
+# lowercase `pulse` executable, so install it under that name.
+project_binary_name() {
+  case "$1" in
+    Pulse) printf '%s' pulse ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
 
 browse_public_repositories() {
   local response
@@ -29,7 +37,7 @@ publish_binary() {
   local source="$1" dest="$2"
   [[ -f $source && ! -L $source && -s $source && ! -d $dest ]] || return 1
   pending="$(mktemp "${dest%/*}/.dotfiles-install.XXXXXXXX")" || return 1
-  if cp -- "$source" "$pending" && chmod +x "$pending" && mv -f -- "$pending" "$dest"; then
+  if cp -- "$source" "$pending" && chmod 0755 "$pending" && mv -f -- "$pending" "$dest"; then
     pending=""
     installed_path=$dest
     return 0
@@ -43,7 +51,9 @@ publish_binary() {
 resolve_and_install_release() {
   local proj="$1"
   local proj_lower="${proj,,}"
-  local install_path="$INSTALL_DIR/$proj"
+  local binary_name
+  binary_name="$(project_binary_name "$proj")"
+  local install_path="$INSTALL_DIR/$binary_name"
   release_fail_reason=""
 
   # 1. Resolve latest tag via GitHub redirect (HEAD request)
@@ -164,7 +174,8 @@ choose_destination() {
 }
 
 build_from_source() {
-  local src="$work/source" target reply package cmd_dir
+  local src="$work/source" target reply package cmd_dir binary_name
+  binary_name="$(project_binary_name "$proj")"
   local -a toolchains=() go_targets=()
   if ! command -v git >/dev/null; then
     fallback_reason="Git is needed to fetch source."
@@ -219,7 +230,7 @@ build_from_source() {
         fallback_reason="go build failed for '$package'."
         return 1
       fi
-      publish_binary "$work/built" "$proj_install_dir/$proj"
+      publish_binary "$work/built" "$proj_install_dir/$binary_name"
       ;;
     cargo)
       read -r -p "    Cargo binary target [Default: $proj]: " reply <&3 || return 1
@@ -232,14 +243,15 @@ build_from_source() {
         fallback_reason="Cargo build failed for '$package'. Specify the binary target defined by the project."
         return 1
       fi
-      publish_binary "$work/cargo/release/$package" "$proj_install_dir/$proj"
+      publish_binary "$work/cargo/release/$package" "$proj_install_dir/$binary_name"
       ;;
     *) fallback_reason="Invalid toolchain choice."; return 1 ;;
   esac
 }
 
 install_go_module() {
-  local module file
+  local module file binary_name
+  binary_name="$(project_binary_name "$proj")"
   local -a built=()
   if ! command -v go >/dev/null; then
     fallback_reason="Go is unavailable."
@@ -262,11 +274,12 @@ install_go_module() {
     fallback_reason="go install did not produce exactly one executable."
     return 1
   fi
-  publish_binary "${built[0]}" "$proj_install_dir/$proj"
+  publish_binary "${built[0]}" "$proj_install_dir/$binary_name"
 }
 
 install_custom_url() {
-  local url
+  local url binary_name
+  binary_name="$(project_binary_name "$proj")"
   read -r -p "    Enter direct binary download URL for $proj: " url <&3 || return 1
   if [[ $url != https://* && $url != http://* ]]; then
     fallback_reason="Enter an HTTP or HTTPS download URL."
@@ -277,7 +290,7 @@ install_custom_url() {
     fallback_reason="Custom URL did not return a non-empty download."
     return 1
   fi
-  publish_binary "$work/custom" "$proj_install_dir/$proj"
+  publish_binary "$work/custom" "$proj_install_dir/$binary_name"
 }
 
 echo "=========================================="
