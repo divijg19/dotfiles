@@ -1,0 +1,35 @@
+# Example machine-local Git configuration, included by ~/.gitconfig.
+# Copy to ~/.gitconfig-local and adapt paths and SSH host aliases.
+# All directives are commented out intentionally.
+#
+# Identity selection. Order matters: the path rule comes first and
+# remote rules after it, so a repository's remote wins over its folder.
+#
+# [includeIf "gitdir:~/Projects/work/"]
+#   path = ~/.gitconfig-work
+# [includeIf "hasconfig:remote.*.url:git@github-work:*/**"]
+#   path = ~/.gitconfig-work
+# [includeIf "hasconfig:remote.*.url:https://github.com/work/**"]
+#   path = ~/.gitconfig-work
+#
+# SSH commit-signature verification.
+#
+# [gpg "ssh"]
+#   allowedSignersFile = ~/.ssh/allowed_signers
+#
+# Account profiles: map a GitHub login to its SSH host alias. The GitHub
+# CLI directory follows a convention: ~/.config/gh for the default profile,
+# ~/.config/gh/<login> otherwise. Set ghConfigDir to override it.
+#
+# [gid]
+#   defaultProfile = personal
+# [gid "profile.personal"]
+#   sshHost = github-personal
+# [gid "profile.work"]
+#   sshHost = github-work
+#
+# Container directories that are not Git repositories: map an absolute
+# path prefix (or a ~ path) to a profile. The longest matching prefix wins.
+#
+# [gid "path:~/Projects/work"]
+#   profile = work

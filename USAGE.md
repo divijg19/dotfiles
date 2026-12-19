@@ -10,6 +10,22 @@ After deploying Yazi's config, run `ya pkg install` to fetch the configured them
 
 Fish, Git, and the Hyprland editor shortcut prefer Neovim, then Vim, then vi. Fish preserves an existing `EDITOR` or `VISUAL` preference. Git's `core.editor` takes precedence over both; override it with `GIT_EDITOR` or set `core.editor` in `~/.gitconfig-local`.
 
+## Machine-specific setup
+Bootstrap deploys portable configuration only. From the checkout root, set up the machine-specific pieces yourself:
+
+- Git: link the base config and create the local layer.
+  ```bash
+  ln -sfn "$PWD/git/.gitconfig" ~/.gitconfig
+  cp git/.gitconfig-local.example ~/.gitconfig-local
+  ```
+  Profiles in `~/.gitconfig-local` map a GitHub login to an SSH host alias; `[gid "path:..."]` entries cover directories that are not repositories. Keep that file machine-local.
+- GitHub CLI: link the resolver onto `PATH` and authenticate each profile into its own directory.
+  ```bash
+  ln -sfn "$PWD/scripts/gh" ~/.local/bin/gh
+  ```
+  The default profile uses `~/.config/gh`; every other login uses `~/.config/gh/<login>`.
+- SSH: give each profile a `Host <alias>` block in `~/.ssh/config` with its own `IdentityFile`.
+
 ## Shell shims
 
 Fish receives the `gn` directory-changing shim directly. POSIX sh users can source `~/.config/sh/gn.sh` from their profile, since a binary cannot change the parent shell's directory.
