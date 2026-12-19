@@ -1,27 +1,94 @@
 #!/bin/sh
 set +x
 
-native=/usr/bin/gh
+native=${GID_GH_BIN:-/usr/bin/gh}
 
-fail() {
-    printf 'gh resolver: %s\n' "$1" >&2
-    shift
-    if [ "$#" -eq 3 ] && [ "$1 $2 $3" = 'auth git-credential get' ]; then
-        # Stop Git from falling back to another helper or prompting.
-        printf 'quit=true\n'
-    fi
+[ -x "$native" ] || {
+    printf 'gh resolver: Native gh is unavailable at %s; set GID_GH_BIN.\n' "$native" >&2
     exit 1
 }
 
-[ -x "$native" ] || fail 'Native gh is unavailable at /usr/bin/gh.' "$@"
-account=$(command git config --get gid.account 2>/dev/null) &&
-    [ -n "$account" ] || fail 'No effective gid.account is configured.' "$@"
+# Caller-provided authentication state wins (CI, tests, explicit overrides).
+if [ -n "${GH_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${GH_CONFIG_DIR:-}" ]; then
+    exec "$native" "$@"
+fi
 
-# Read only the named account's stored credential, even under inherited CI tokens.
-unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-GH_TOKEN=$(GH_DEBUG='' GH_PROMPT_DISABLED=1 "$native" auth token --no-refresh \
-    --hostname github.com --user="$account" </dev/null 2>/dev/null) &&
-    [ -n "$GH_TOKEN" ] || fail 'No stored credential for gid.account; manage it with /usr/bin/gh auth.' "$@"
-export GH_TOKEN
+# OWNER from -R/--repo [HOST/]OWNER/REPO: the subject beats the cwd.
+owner=
+repo_spec=
+await_repo=
+for arg in "$@"; do
+    if [ -n "$await_repo" ]; then
+        repo_spec=$arg
+        await_repo=
+        continue
+    fi
+    case $arg in
+        -R|--repo) await_repo=1 ;;
+        --repo=*) repo_spec=${arg#--repo=} ;;
+        -R?*) repo_spec=${arg#-R} ;;
+    esac
+done
+if [ -n "$repo_spec" ]; then
+    owner_part=${repo_spec%/*}
+    if [ "$owner_part" != "$repo_spec" ]; then
+        owner=${owner_part##*/}
+    fi
+fi
 
+# The account applet supplies both the profile and its gh config directory.
+profile=
+cfg=
+if command -v gid >/dev/null 2>&1; then
+    if [ -n "$owner" ]; then
+        profile_line=$(gid account --porcelain --owner "$owner" 2>/dev/null)
+    else
+        profile_line=$(gid account --porcelain 2>/dev/null)
+    fi
+    status=$?
+    if [ "$status" -eq 3 ]; then
+        printf 'gh resolver: conflicting GitHub profiles; run gid account for details.\n' >&2
+        if [ "$#" -eq 3 ] && [ "$1 $2 $3" = 'auth git-credential get' ]; then
+            printf 'quit=true\n'
+        fi
+        exit 1
+    fi
+    if [ "$status" -eq 0 ]; then
+        profile=$(printf '%s\n' "$profile_line" | cut -f1)
+        cfg=$(printf '%s\n' "$profile_line" | cut -f3)
+    fi
+fi
+case $profile in
+    ''|*[!A-Za-z0-9_-]*) profile= ;;
+esac
+if [ -z "$profile" ]; then
+    profile=$(command git config --get gid.defaultProfile 2>/dev/null)
+fi
+
+# Bootstrap only when the account applet is unavailable: apply the same
+# directory convention from the default profile.
+if [ -z "$cfg" ]; then
+    base=${XDG_CONFIG_HOME:-$HOME/.config}/gh
+    cfg=$base
+    if [ -n "$profile" ]; then
+        default_profile=$(command git config --get gid.defaultProfile 2>/dev/null)
+        lower_profile=$(printf '%s' "$profile" | tr '[:upper:]' '[:lower:]')
+        lower_default=$(printf '%s' "$default_profile" | tr '[:upper:]' '[:lower:]')
+        if [ -n "$lower_default" ] && [ "$lower_profile" != "$lower_default" ]; then
+            cfg=$base/$lower_profile
+        fi
+    fi
+fi
+
+# Stop Git from falling back to another helper or prompting when this
+# profile has no stored credential.
+if [ "$#" -eq 3 ] && [ "$1 $2 $3" = 'auth git-credential get' ] && [ ! -f "$cfg/hosts.yml" ]; then
+    printf 'gh resolver: No stored credential for %s; manage it with GH_CONFIG_DIR=%s gh auth.\n' \
+        "${profile:-the default account}" "$cfg" >&2
+    printf 'quit=true\n'
+    exit 1
+fi
+
+GH_CONFIG_DIR=$cfg
+export GH_CONFIG_DIR
 exec "$native" "$@"

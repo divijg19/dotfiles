@@ -3,8 +3,9 @@ function gn --description 'Initialize a Git repository and enter it'
         printf 'gn: keen is required.\n' >&2
         return 127
     end
-    command keen gn $argv; or return
-    if test (count $argv) -eq 1; and not contains -- $argv[1] -h --help
-        cd -- $argv[1]
+    set -l target (command keen gn --print-path $argv)
+    or return
+    if test (count $target) -eq 1; and test -d $target
+        cd -- $target
     end
 end

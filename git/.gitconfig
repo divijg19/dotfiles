@@ -25,9 +25,5 @@
   process = git-lfs filter-process
   required = true
 
-[gid]
-  account = divijg19
-  sshHost = github-divijg19
-
 [include]
   path = ~/.gitconfig-local
